@@ -25,7 +25,7 @@ def spatial_rows(corpus, split):
     import duckdb
     from puget.data.spatial.publish import verify_manifest
 
-    verify_manifest(corpus, required_schema="m4.0-corpus-v5")
+    verify_manifest(corpus)
     name = "val" if split == "validation" else "train"
     with duckdb.connect() as connection:
         batches = connection.execute("""

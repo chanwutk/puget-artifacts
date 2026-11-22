@@ -7,11 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Mapping
 
-from .config import (
-    BuildConfig,
-    CORPUS_SCHEMA_VERSION,
-    NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-)
+from .config import BuildConfig
 from .lexicon import build_surface_lexicon
 from .mask_identity import mask_source_identity
 from .neighbors import HardNeighborMap
@@ -30,7 +26,7 @@ from .records import (
     ViewRecord,
 )
 from .taxonomy import Taxonomy
-from .views import assign_training_repeats, expand_views
+from .views import expand_views
 
 
 def _view_worker_count() -> int:
@@ -248,19 +244,6 @@ def build_corpus(
         config,
         workers=_view_worker_count(),
     )
-    # Corpus v4 and v5 make every retained Patch32 tile one equally weighted
-    # example. Keep those rows at ``repeat_count=1`` instead of applying the
-    # historical 25% high-resolution route rebalance; large images naturally
-    # contribute more complete tiles.
-    if config.schema_version not in {
-        CORPUS_SCHEMA_VERSION,
-        NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-    }:
-        patch_rows = assign_training_repeats(patch_rows, prompt_rows)
-    # V5's two views are equal-weight alternatives.  V4 and earlier retain the
-    # historical high-resolution NaFlex repeat policy byte-for-byte.
-    if config.schema_version != NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION:
-        naflex_rows = assign_training_repeats(naflex_rows, prompt_rows)
     audit_metadata: dict[str, object] = {
         "counts": dict(sorted(audit.counts.items())),
         "warnings": audit.warnings,

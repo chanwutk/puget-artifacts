@@ -20,7 +20,12 @@ from reproduce.run import digest
 from reproduce.validate import patch_ap
 from reproduce import temporal_data
 from reproduce.temporal_data import classify, select
+from puget.data.spatial.config import BuildConfig
+from puget.data.spatial.publish import _validate_view_rosters
+from puget.data.spatial.records import CanonicalImage, NegativeKind, PromptFamily, PromptRecord, Split
+from puget.data.spatial.views import expand_views
 from puget.data.temporal_labels.common import VideoInfo
+from puget.training.train import training_config
 from puget.data.temporal_labels.prompting import load_prompts
 from puget.verification.qwen import pack_video
 from reproduce.replay import accepted_ranges, route_rows, rows
@@ -32,6 +37,39 @@ class ReproductionTest(unittest.TestCase):
         pq.write_table(pa.Table.from_pylist(records), parquet)
         digest = hashlib.sha256(parquet.read_bytes()).hexdigest()
         (root / "manifest.json").write_text(json.dumps({"files": {"train.parquet": digest}}))
+
+    def test_spatial_corpus_keeps_both_views_with_a_custom_cap(self):
+        image = CanonicalImage(
+            "image", Path("image.png"), 320, 256, Split.TRAIN, (), (), {}, "broad", "coco",
+        )
+        prompt = PromptRecord(
+            "prompt", image.physical_id, image.split, "Where is the dog?",
+            PromptFamily.LOCATE, "template-set", "template", ("dog",),
+            False, NegativeKind.RANDOM, image.source_aggregate, image.provenance_stratum,
+        )
+        for config in (BuildConfig(), BuildConfig(naflex_patch_cap=200)):
+            tiles, naflex = expand_views((image,), (prompt,), config, workers=1)
+            self.assertEqual({row.view_kind for row in naflex}, {"naflex_downscale", "naflex_no_downscale"})
+            self.assertTrue(all(row.repeat_count == 1 for row in (*tiles, *naflex)))
+            _validate_view_rosters({image.physical_id: image}, (prompt,), tiles, naflex, config)
+            native = next(row for row in naflex if row.view_kind == "naflex_no_downscale")
+            self.assertEqual(native.selected_patch_cap, config.naflex_patch_cap)
+            self.assertLessEqual(native.grid_height * native.grid_width, config.naflex_patch_cap)
+
+    def test_training_config_overrides_only_explicit_settings(self):
+        defaults = [training_config(stage) for stage in (1, 2, 3)]
+        self.assertEqual([config.epochs for config in defaults], [20, 5, 5])
+        self.assertEqual([config.gradient_accumulation for config in defaults], [32, 6, 6])
+        self.assertEqual(defaults[2].temporal_learning_rate, 1e-6)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "train.json"
+            path.write_text('{"epochs": 2, "weight_decay": 0}')
+            config = training_config(3, path)
+            self.assertEqual((config.epochs, config.weight_decay), (2, 0))
+            self.assertEqual(config.temporal_learning_rate, defaults[2].temporal_learning_rate)
+            path.write_text('{"version": "other"}')
+            with self.assertRaises(TypeError):
+                training_config(3, path)
 
     def test_range_replay_and_digest(self):
         with TemporaryDirectory() as directory:

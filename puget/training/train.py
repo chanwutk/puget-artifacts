@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -29,6 +31,58 @@ from .steps import (
     TrainingModule,
     _no_decay_parameter_ids,
 )
+
+
+@dataclass(frozen=True)
+class TrainingConfig:
+    learning_rate: float
+    epochs: int
+    warmup_ratio: float
+    scheduler: str
+    gradient_accumulation: int
+    temporal_learning_rate: float | None = None
+    weight_decay: float = .01
+    max_grad_norm: float = 1.
+    max_steps: int = -1
+    seed: int = 42
+
+    def __post_init__(self):
+        rates = [self.learning_rate]
+        if self.temporal_learning_rate is not None:
+            rates.append(self.temporal_learning_rate)
+        if any(type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0 for rate in rates):
+            raise ValueError("Learning rates must be finite and positive")
+        counts = (self.epochs, self.gradient_accumulation)
+        if any(type(value) is not int or value < 1 for value in counts):
+            raise ValueError("Epochs and gradient accumulation must be positive")
+        if type(self.max_steps) is not int or (self.max_steps != -1 and self.max_steps < 1):
+            raise ValueError("Max steps must be -1 or positive")
+        if type(self.seed) is not int or not 0 <= self.seed < 2**32:
+            raise ValueError("Seed must be an integer in [0, 2**32)")
+        if not 0 <= self.warmup_ratio <= 1:
+            raise ValueError("Warmup ratio must be in [0, 1]")
+        for value in (self.weight_decay, self.max_grad_norm):
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Weight decay and gradient norm must be finite and nonnegative")
+
+
+_TRAINING_DEFAULTS = {
+    1: TrainingConfig(7.5e-5, 20, .05, "cosine", 32),
+    2: TrainingConfig(1e-5, 5, .10, "linear", 6),
+    3: TrainingConfig(5e-7, 5, .10, "linear", 6, temporal_learning_rate=1e-6),
+}
+
+
+def training_config(stage: int, path: Path | None = None) -> TrainingConfig:
+    config = _TRAINING_DEFAULTS[stage]
+    if path is None:
+        return config
+    overrides = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(overrides, dict):
+        raise ValueError("Training config must be a JSON object")
+    if stage == 1 and "temporal_learning_rate" in overrides:
+        raise ValueError("Stage 1 has no temporal learning rate")
+    return replace(config, **overrides)
 
 
 class PreparedBatches(Dataset):
@@ -83,7 +137,8 @@ class _SpatialBatchModule(SpatialTrainingModule):
 
 
 def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=None,
-                   temporal_input="summaries"):
+                   temporal_input="summaries", config: TrainingConfig | None = None):
+    config = config or training_config(stage)
     for weight in (spatial_weight, temporal_weight):
         if weight is not None and (not math.isfinite(weight) or weight <= 0):
             raise ValueError("Positive-class weights must be finite and positive")
@@ -96,10 +151,12 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
         decay, no_decay = [], []
         for param in head.parameters():
             (no_decay if id(param) in excluded else decay).append(param)
-        return module, [{"params": decay, "weight_decay": .01},
-                        {"params": no_decay, "weight_decay": 0.}], 7.5e-5, 20, .05, "cosine"
+        return module, [{"params": decay, "weight_decay": config.weight_decay},
+                        {"params": no_decay, "weight_decay": 0.}]
     from .initial import spatial_start, temporal_start
 
+    temporal_lr = config.temporal_learning_rate or config.learning_rate
+    peaks = OptimizerPeaks(config.learning_rate, temporal_lr)
     if stage == 2:
         if temporal_weight is None:
             raise ValueError("Stage 2 requires the temporal positive weight")
@@ -113,8 +170,7 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
             source.adapter = CachedSpatialAdapter(source.adapter, vision_prefix_depth=6)
             source.adapter.requires_grad_(False)
         module = module_type(TemporalOnlyPruner(source), pos_weight=temporal_weight)
-        groups = build_parameter_groups(source, OptimizerPeaks(1e-5, 1e-5))
-        return module, groups, 1e-5, 5, .10, "linear"
+        return module, build_parameter_groups(source, peaks, weight_decay=config.weight_decay)
     if stage != 3 or spatial_weight is None or temporal_weight is None:
         raise ValueError("Stage 3 requires both spatial and temporal positive weights")
     source = temporal_start(initial)
@@ -122,8 +178,7 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
     source.adapter.assume_no_patch_padding = True
     module = TrainingModule(SpatialTemporalPruner(source),
                             pos_weights={"spatial": spatial_weight, "temporal": temporal_weight})
-    groups = build_parameter_groups(source, OptimizerPeaks(5e-7, 1e-6))
-    return module, groups, 5e-7, 5, .10, "linear"
+    return module, build_parameter_groups(source, peaks, weight_decay=config.weight_decay)
 
 
 class _PreparedTrainer(Trainer):
@@ -147,31 +202,33 @@ def main():
                         help="Stage 2: raw patches/token IDs, complete tower features, or frozen summaries")
     parser.add_argument("--spatial-pos-weight", type=float)
     parser.add_argument("--temporal-pos-weight", type=float)
-    parser.add_argument("--gradient-accumulation", type=int, required=True)
-    parser.add_argument("--max-steps", type=int, default=-1)
+    parser.add_argument("--config", type=Path, help="JSON overrides for the selected training stage")
     args = parser.parse_args()
     if args.temporal_input is not None and args.stage != 2:
         parser.error("--temporal-input is specific to stage 2")
     temporal_input = args.temporal_input or "summaries"
-    if args.gradient_accumulation < 1:
-        parser.error("--gradient-accumulation must be positive")
+    try:
+        config = training_config(args.stage, args.config)
+    except (OSError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
     if args.output.exists() and any(args.output.iterdir()):
         parser.error("--output must be new or empty")
     batches = PreparedBatches(args.batches)
     set_seed(0)
-    module, groups, lr, epochs, warmup, schedule = build_training(
+    module, groups = build_training(
         args.stage, spatial_weight=args.spatial_pos_weight, temporal_weight=args.temporal_pos_weight,
-        initial=args.initial, temporal_input=temporal_input)
+        initial=args.initial, temporal_input=temporal_input, config=config)
     use_cuda = torch.cuda.is_available()
     settings = TrainingArguments(
         output_dir=str(args.output), per_device_train_batch_size=1,
-        gradient_accumulation_steps=args.gradient_accumulation, num_train_epochs=epochs,
-        max_steps=args.max_steps, learning_rate=lr, warmup_ratio=warmup, lr_scheduler_type=schedule,
+        gradient_accumulation_steps=config.gradient_accumulation, num_train_epochs=config.epochs,
+        max_steps=config.max_steps, learning_rate=config.learning_rate,
+        warmup_ratio=config.warmup_ratio, lr_scheduler_type=config.scheduler, seed=config.seed,
         use_cpu=not use_cuda, bf16=use_cuda or args.stage != 1, tf32=True if use_cuda else None,
-        max_grad_norm=1.0, save_strategy="epoch", report_to="none", remove_unused_columns=False,
+        max_grad_norm=config.max_grad_norm, save_strategy="epoch", report_to="none", remove_unused_columns=False,
         ddp_find_unused_parameters=False,
     )
-    optimizer = torch.optim.AdamW(groups, lr=lr, fused=use_cuda)
+    optimizer = torch.optim.AdamW(groups, lr=config.learning_rate, fused=use_cuda)
     trainer = _PreparedTrainer(model=module, args=settings, train_dataset=batches,
                                data_collator=partial(_single_batch, stage=args.stage, temporal_input=temporal_input),
                                optimizers=(optimizer, None))

@@ -12,13 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import cast, Sequence
 
-from .config import (  # noqa: E402
-    BuildConfig,
-    CORPUS_SCHEMA_VERSION,
-    M40_NATIVE_MULTISCALE_CORPUS_DIRNAME,
-    NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-    SUPPORTED_CORPUS_SCHEMA_VERSIONS,
-)
+from .config import BuildConfig
 from .download import install_bdd100k  # noqa: E402
 from .inventory import DatasetLayout, discover_datasets, inventory  # noqa: E402
 from .neighbors import HardNeighborMap, validate_neighbor_artifact  # noqa: E402
@@ -36,48 +30,15 @@ from .local_paths import datasets_root, logs_dir, results_dir, report
 
 EXPERIMENT: str = "M4.0_pruner_pretrain_data"
 
-# Complete aligned tile canvases publish a new immutable revision.
-DEFAULT_CORPUS_DIRNAME: str = "corpus_v4"
-# Audit output is digest-bound to v4 and cannot overwrite an earlier audit.
-DEFAULT_AUDIT_DIRNAME: str = "corpus_v4_audit_v3"
-# Native-multiscale publication is opt-in and cannot overwrite corpus v4.
-NATIVE_MULTISCALE_AUDIT_DIRNAME: str = "corpus_v5_native_multiscale_audit_v3"
-# Pixel identities authenticate inputs, so all corpus revisions may reuse them.
 SOURCE_IDENTITY_CACHE_DIRNAME: str = "source_identities_v1"
 
 
-def _default_corpus_dir(schema_version: str = CORPUS_SCHEMA_VERSION) -> Path:
-    """Resolve the corrected corpus output lazily through ``PUGET_RUNS``.
-
-    Args:
-        schema_version (str): Requested corpus schema.
-
-    Returns:
-        Path: Default immutable corrected-corpus directory.
-    """
-    dirname: str = (
-        M40_NATIVE_MULTISCALE_CORPUS_DIRNAME
-        if schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION
-        else DEFAULT_CORPUS_DIRNAME
-    )
-    return results_dir(EXPERIMENT) / dirname
+def _default_corpus_dir() -> Path:
+    return results_dir(EXPERIMENT) / "corpus"
 
 
-def _default_audit_dir(schema_version: str = CORPUS_SCHEMA_VERSION) -> Path:
-    """Resolve the corrected corpus audit output lazily.
-
-    Args:
-        schema_version (str): Requested corpus schema.
-
-    Returns:
-        Path: Default digest-bound audit directory.
-    """
-    dirname: str = (
-        NATIVE_MULTISCALE_AUDIT_DIRNAME
-        if schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION
-        else DEFAULT_AUDIT_DIRNAME
-    )
-    return results_dir(EXPERIMENT) / dirname
+def _default_audit_dir() -> Path:
+    return results_dir(EXPERIMENT) / "corpus_audit"
 
 
 def _default_identity_cache(output: Path) -> Path:
@@ -227,26 +188,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "verify", help="Verify a published M4.0 manifest and every shard digest."
     )
     verify_parser.add_argument("corpus_dir", type=Path)
-    verify_parser.add_argument(
-        "--required-schema",
-        choices=sorted(SUPPORTED_CORPUS_SCHEMA_VERSIONS),
-        help="fail unless the manifest has this exact supported schema",
-    )
     build_parser: argparse.ArgumentParser = subparsers.add_parser(
         "build", help="Build the complete four-source corpus."
     )
     build_parser.add_argument("--search-root", action="append", default=[])
     build_parser.add_argument("--output", type=Path)
     build_parser.add_argument("--neighbors", type=Path, required=True)
-    build_parser.add_argument(
-        "--required-schema",
-        choices=sorted(SUPPORTED_CORPUS_SCHEMA_VERSIONS),
-        default=CORPUS_SCHEMA_VERSION,
-        help="exact supported schema required for build/reuse",
-    )
-    build_parser.add_argument("--train-prompts", type=int, default=500_000)
-    build_parser.add_argument("--val-prompts", type=int, default=50_000)
-    build_parser.add_argument("--naflex-patch-cap", type=int, default=3_600)
+    build_parser.add_argument("--config", type=Path, help="JSON overrides for the spatial corpus defaults")
     build_parser.add_argument(
         "--source-workers",
         type=_positive_int,
@@ -263,11 +211,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     audit_parser.add_argument("--corpus", type=Path)
     audit_parser.add_argument("--output", type=Path)
-    audit_parser.add_argument(
-        "--required-schema",
-        choices=sorted(SUPPORTED_CORPUS_SCHEMA_VERSIONS),
-        help="fail unless the audited corpus has this exact schema",
-    )
     audit_parser.add_argument("--search-root", action="append", default=[])
     audit_parser.add_argument("--source-workers", type=_positive_int, default=1)
     audit_parser.add_argument(
@@ -298,7 +241,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         int: Process exit status.
     """
-    arguments: argparse.Namespace = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    arguments = parser.parse_args(argv)
     logger: logging.Logger = _logger()
     report(0.0)
     if arguments.command == "inventory":
@@ -319,10 +263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         report(100.0, progress_total=(3, 3))
         return 0
     if arguments.command == "verify":
-        manifest: dict[str, object] = verify_manifest(
-            arguments.corpus_dir,
-            required_schema=arguments.required_schema,
-        )
+        manifest: dict[str, object] = verify_manifest(arguments.corpus_dir)
         files: object = manifest.get("files", [])
         file_count: int = len(files) if isinstance(files, list) else 0
         logger.info(
@@ -333,13 +274,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         report(100.0)
         return 0
     if arguments.command == "audit":
-        requested_schema: str = arguments.required_schema or CORPUS_SCHEMA_VERSION
-        corpus: Path = arguments.corpus or _default_corpus_dir(requested_schema)
-        output: Path = arguments.output or _default_audit_dir(requested_schema)
-        manifest: dict[str, object] = verify_manifest(
-            corpus,
-            required_schema=arguments.required_schema,
-        )
+        corpus: Path = arguments.corpus or _default_corpus_dir()
+        output: Path = arguments.output or _default_audit_dir()
+        manifest: dict[str, object] = verify_manifest(corpus)
         if (output / "audit_manifest.json").is_file():
             verify_posthoc_audit(corpus, output)
             logger.info("verified existing posthoc audit at %s; skipping", output)
@@ -385,20 +322,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         report(100.0, progress_total=(1, 1))
         return 0
     if arguments.command == "build":
-        output: Path = arguments.output or _default_corpus_dir(
-            arguments.required_schema
-        )
-        config: BuildConfig = BuildConfig(
-            train_prompts=arguments.train_prompts,
-            val_prompts=arguments.val_prompts,
-            naflex_patch_cap=arguments.naflex_patch_cap,
-            schema_version=arguments.required_schema,
-        )
-        if (output / "manifest.json").is_file():
-            existing_manifest: dict[str, object] = verify_manifest(
-                output,
-                required_schema=arguments.required_schema,
+        output: Path = arguments.output or _default_corpus_dir()
+        try:
+            overrides = (
+                json.loads(arguments.config.read_text(encoding="utf-8"))
+                if arguments.config else {}
             )
+            if not isinstance(overrides, dict):
+                raise ValueError("Spatial corpus config must be a JSON object")
+            config = BuildConfig(**overrides)
+        except (OSError, TypeError, ValueError) as exc:
+            parser.error(str(exc))
+        if (output / "manifest.json").is_file():
+            existing_manifest: dict[str, object] = verify_manifest(output)
             if existing_manifest.get("config") != asdict(config):
                 raise RuntimeError(
                     "existing corpus build config does not match the requested "
@@ -468,7 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "hard_neighbor_sha256": neighbor_digest,
             },
         )
-        verify_manifest(output, required_schema=arguments.required_schema)
+        verify_manifest(output)
         logger.info("published corpus manifest at %s", manifest_path)
         report(100.0, progress_total=(5, 5))
         return 0

@@ -4,7 +4,8 @@
 
 The [shared setup](README.md) defines `WORK` and the class-weight helper.
 This example keeps source data, downloaded archives, and caches under
-`WORK`. Set `SEG` to a shared dataset directory if you already have the releases.
+`WORK`.
+<!-- Set `SEG` to a shared dataset directory if you already have the releases. -->
 
 ```bash
 SEG="$WORK/segmentation-datasets"
@@ -71,15 +72,24 @@ Run the builders after the inventory succeeds.
 ```bash
 python -m puget.data.spatial.build_neighbors --search-root "$SEG" --output "$WORK/neighbors.json"
 python -m puget.data.spatial.cli build --search-root "$SEG" \
-  --neighbors "$WORK/neighbors.json" --required-schema m4.0-corpus-v5 --output "$WORK/corpus"
+  --neighbors "$WORK/neighbors.json" --output "$WORK/corpus"
 ```
 
-The v5 recipe selects 500,000 train and 50,000 validation prompts and generates
+The spatial corpus builder selects 500,000 train and 50,000 validation prompts and generates
 the downscale and no-downscale NaFlex views. For spatial training, the batch
 preparer joins those views with their prompts and preserves training repeats.
 Give it a JSON map from the corpus's `image_root_key` values to absolute
 directories containing the source RGB files. It checks each decoded RGB
 against the corpus image identity.
+
+To change corpus generation settings, pass `--config /path/to/corpus.json`
+to the builder. For example, `{"train_prompts": 10000, "val_prompts": 1000}`
+changes the roster size. See [BuildConfig](../puget/data/spatial/config.py) for
+the defaults and supported fields. Use a fresh output directory for a changed
+configuration.
+
+For a corpus published with an earlier manifest, rebuild into a fresh output
+directory or use its portable roster.
 
 If you have an archived spatial roster, supply its portable JSONL with
 `--roster` in place of `--corpus`. Each record contains the joined corpus view,
@@ -97,7 +107,7 @@ done
 SPATIAL_WEIGHT=$(pos_weight "$WORK/spatial-train/batches.json" target_spatial)
 torchrun --nproc-per-node=8 -m puget.training.train --stage 1 \\
   --batches "$WORK/spatial-train" --spatial-pos-weight "$SPATIAL_WEIGHT" \\
-  --gradient-accumulation 32 --output "$WORK/spatial-run"
+  --output "$WORK/spatial-run"
 python -m reproduce.validate --stage 1 --run "$WORK/spatial-run" \\
   --batches "$WORK/spatial-validation" --spatial-pos-weight "$SPATIAL_WEIGHT" \\
   --output "$WORK/spatial-validation.json"

@@ -15,14 +15,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence, TypeVar
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .config import (
-    BuildConfig,
-    CORPUS_SCHEMA_VERSION,
-    M40_NATIVE_MULTISCALE_PATCH_CAP,
-    NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-    PREVIOUS_CORPUS_SCHEMA_VERSION,
-    SUPPORTED_CORPUS_SCHEMA_VERSIONS,
-)
+from .config import BuildConfig
 from .geometry import (
     geometry_identity,
     NAFLEX_DOWNSCALE_VIEW_KIND,
@@ -126,8 +119,9 @@ PROMPT_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
-# Historical v1-v3 files have no enclosing-canvas coordinates.
-LEGACY_VIEW_SCHEMA: pa.Schema = pa.schema(
+CORPUS_FORMAT = "puget-spatial-corpus"
+
+VIEW_SCHEMA: pa.Schema = pa.schema(
     [
         ("sample_id", pa.string()),
         ("vision_view_id", pa.string()),
@@ -142,6 +136,10 @@ LEGACY_VIEW_SCHEMA: pa.Schema = pa.schema(
         ("crop_left", pa.int32()),
         ("crop_bottom", pa.int32()),
         ("crop_right", pa.int32()),
+        ("canvas_top", pa.int32()),
+        ("canvas_left", pa.int32()),
+        ("canvas_bottom", pa.int32()),
+        ("canvas_right", pa.int32()),
         ("grid_height", pa.int32()),
         ("grid_width", pa.int32()),
         ("labels", pa.list_(pa.bool_())),
@@ -154,19 +152,6 @@ LEGACY_VIEW_SCHEMA: pa.Schema = pa.schema(
         ("native_patch_area", pa.float64()),
         ("applied_scale", pa.float64()),
         ("ignore_disagreement_cells", pa.int32()),
-    ]
-)
-
-# Corpus v4 stores the aligned canvas separately from the absolute tile crop so
-# consumers can reconstruct global tile coordinates without replaying a hash.
-VIEW_SCHEMA: pa.Schema = pa.schema(
-    [
-        *list(LEGACY_VIEW_SCHEMA)[:13],
-        ("canvas_top", pa.int32()),
-        ("canvas_left", pa.int32()),
-        ("canvas_bottom", pa.int32()),
-        ("canvas_right", pa.int32()),
-        *list(LEGACY_VIEW_SCHEMA)[13:],
     ]
 )
 
@@ -212,7 +197,7 @@ AUDIT_SCHEMA: pa.Schema = pa.schema(
 
 
 def _tiled_geometry_metadata() -> dict[str, object]:
-    """Return the exact corpus-v4 tiled-view policy recorded in manifests.
+    """Return the exact tiled corpus tiled-view policy recorded in manifests.
 
     Returns:
         dict[str, object]: Stable JSON-compatible policy metadata.
@@ -229,21 +214,15 @@ def _tiled_geometry_metadata() -> dict[str, object]:
 
 
 def _native_multiscale_geometry_metadata(patch_cap: int) -> dict[str, object]:
-    """Return the exact opt-in corpus-v5 NaFlex transformation contract.
+    """Return the exact native-multiscale NaFlex transformation contract.
 
     Args:
-        patch_cap (int): Exact v5 no-downscale Patch16 token count.
+        patch_cap (int): Maximum no-downscale Patch16 token count.
 
     Returns:
         dict[str, object]: Stable JSON-compatible policy metadata.
 
-    Raises:
-        ValueError: ``patch_cap`` is not the immutable v5 cap.
     """
-    if patch_cap != M40_NATIVE_MULTISCALE_PATCH_CAP:
-        raise ValueError(
-            f"corpus v5 requires naflex_patch_cap={M40_NATIVE_MULTISCALE_PATCH_CAP}"
-        )
     return {
         "version": NAFLEX_NATIVE_MULTISCALE_GEOMETRY_VERSION,
         "patch_size": NAFLEX_PATCH_SIZE,
@@ -262,40 +241,6 @@ def _native_multiscale_geometry_metadata(patch_cap: int) -> dict[str, object]:
         "label_rasterization": "direct_from_source_mask_at_final_geometry",
         "repeat_policy": "equal_view_weight",
     }
-
-
-def _v5_patch32_contract_metadata() -> dict[str, object]:
-    """Describe corpus-v5's byte-preserving inheritance of Patch32 geometry.
-
-    Returns:
-        dict[str, object]: Stable inherited-contract metadata.
-    """
-    return {
-        "inherited_from_schema": CORPUS_SCHEMA_VERSION,
-        "geometry": _tiled_geometry_metadata(),
-    }
-
-
-def _view_schema(schema_version: str) -> pa.Schema:
-    """Select the immutable view schema for one corpus revision.
-
-    Args:
-        schema_version (str): Supported corpus schema version.
-
-    Returns:
-        pa.Schema: Historical or canvas-aware view schema.
-
-    Raises:
-        ValueError: The schema version is unsupported.
-    """
-    if schema_version not in SUPPORTED_CORPUS_SCHEMA_VERSIONS:
-        raise ValueError(f"unknown M4.0 schema: {schema_version}")
-    return (
-        VIEW_SCHEMA
-        if schema_version
-        in {CORPUS_SCHEMA_VERSION, NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION}
-        else LEGACY_VIEW_SCHEMA
-    )
 
 
 def file_sha256(path: Path, block_bytes: int = 4 * 1024 * 1024) -> str:
@@ -520,7 +465,7 @@ def _ordered_identity_digest(values: Iterable[str]) -> str:
 def _publication_contract(
     config: BuildConfig,
     taxonomy: Taxonomy,
-    lexicon_inventory: LexiconInventory | None,
+    lexicon_inventory: LexiconInventory,
     images: tuple[CanonicalImage, ...],
     prompts: tuple[PromptRecord, ...],
     patch32_views: tuple[ViewRecord, ...],
@@ -532,8 +477,7 @@ def _publication_contract(
     Args:
         config (BuildConfig): Frozen generation configuration.
         taxonomy (Taxonomy): Canonical vocabulary and semantic bridge policy.
-        lexicon_inventory (LexiconInventory | None): Validated lexical policy,
-            required for corpus v3-v5 and absent for older diagnostics.
+        lexicon_inventory (LexiconInventory): Validated lexical policy.
         images (tuple[CanonicalImage, ...]): Physical source records.
         prompts (tuple[PromptRecord, ...]): Stable-ID-sorted prompt records.
         patch32_views (tuple[ViewRecord, ...]): Stable-ID-sorted Patch32 rows.
@@ -566,17 +510,12 @@ def _publication_contract(
         "patch32_identity_sha256": _view_content_digest(patch32_views),
         "naflex_identity_sha256": _view_content_digest(naflex_views),
     }
-    if config.schema_version == CORPUS_SCHEMA_VERSION:
-        contract["tiled_geometry"] = _tiled_geometry_metadata()
-    if config.schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION:
-        contract["tiled_geometry"] = _tiled_geometry_metadata()
-        contract["patch32_contract"] = _v5_patch32_contract_metadata()
-        contract["native_multiscale_geometry"] = _native_multiscale_geometry_metadata(
-            config.naflex_patch_cap
-        )
-    if lexicon_inventory is not None:
-        contract["surface_lexicon_sha256"] = lexicon_inventory.content_sha256
-        contract["surface_lexicon_version"] = lexicon_inventory.version
+    contract["tiled_geometry"] = _tiled_geometry_metadata()
+    contract["native_multiscale_geometry"] = _native_multiscale_geometry_metadata(
+        config.naflex_patch_cap
+    )
+    contract["surface_lexicon_sha256"] = lexicon_inventory.content_sha256
+    contract["surface_lexicon_version"] = lexicon_inventory.version
     return contract
 
 
@@ -734,14 +673,13 @@ def _view_row(view: ViewRecord) -> dict[str, object]:
 
 def _vocabulary_rows(
     taxonomy: Taxonomy,
-    lexicon_inventory: LexiconInventory | None,
+    lexicon_inventory: LexiconInventory,
 ) -> list[dict[str, object]]:
     """Convert taxonomy categories and paths to Arrow-facing rows.
 
     Args:
         taxonomy (Taxonomy): Canonical vocabulary.
-        lexicon_inventory (LexiconInventory | None): Validated forms, or
-            ``None`` for a historical diagnostic publication.
+        lexicon_inventory (LexiconInventory): Validated forms.
 
     Returns:
         list[dict[str, object]]: Stable category rows.
@@ -756,11 +694,10 @@ def _vocabulary_rows(
             }
         )
     forms_by_category: dict[str, list[dict[str, object]]] = {}
-    if lexicon_inventory is not None:
-        for surface_form in lexicon_inventory.rows:
-            forms_by_category.setdefault(surface_form.canonical_category_id, []).append(
-                _surface_form_row(surface_form)
-            )
+    for surface_form in lexicon_inventory.rows:
+        forms_by_category.setdefault(surface_form.canonical_category_id, []).append(
+            _surface_form_row(surface_form)
+        )
     rows: list[dict[str, object]] = []
     for category in taxonomy.categories:
         rows.append(
@@ -1103,7 +1040,7 @@ def publish_corpus(
     source_metadata: Mapping[str, object],
     audit_metadata: Mapping[str, object],
     *,
-    surface_lexicon: Mapping[str, tuple[SurfaceForm, ...]] | None = None,
+    surface_lexicon: Mapping[str, tuple[SurfaceForm, ...]],
 ) -> Path:
     """Publish a complete immutable corpus with manifest last.
 
@@ -1117,9 +1054,8 @@ def publish_corpus(
         naflex_views (tuple[ViewRecord, ...]): NaFlex route rows.
         source_metadata (Mapping[str, object]): Pinned release/digest metadata.
         audit_metadata (Mapping[str, object]): Build counters and warnings.
-        surface_lexicon (Mapping[str, tuple[SurfaceForm, ...]] | None): Complete
-            versioned lexical policy. Required for corpus v3-v5; optional only
-            for read-only older diagnostics.
+        surface_lexicon (Mapping[str, tuple[SurfaceForm, ...]]): Complete
+            lexical policy.
 
     Returns:
         Path: Atomically published manifest path.
@@ -1130,7 +1066,7 @@ def publish_corpus(
     """
     if output_dir.exists():
         raise FileExistsError(f"refusing to overwrite existing corpus: {output_dir}")
-    validate_corpus(
+    lexicon_inventory = validate_corpus(
         images,
         prompts,
         patch32_views,
@@ -1139,9 +1075,6 @@ def publish_corpus(
         taxonomy=taxonomy,
         surface_lexicon=surface_lexicon,
     )
-    lexicon_inventory: LexiconInventory | None = None
-    if surface_lexicon is not None:
-        lexicon_inventory = _surface_lexicon_inventory(taxonomy, surface_lexicon)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     stage: Path = output_dir.with_name(f".{output_dir.name}.incomplete")
     contract_path: Path = stage / ".publication-contract.json"
@@ -1232,7 +1165,7 @@ def publish_corpus(
             )
             shard_entries = _write_shards(
                 split_views,
-                _view_schema(config.schema_version),
+                VIEW_SCHEMA,
                 stage / "views" / route / split,
                 config.parquet_target_bytes,
                 _view_row,
@@ -1258,7 +1191,7 @@ def publish_corpus(
     files.sort(key=lambda entry: str(entry["path"]))
     bridge_metadata: dict[str, object] = _semantic_bridge_metadata(taxonomy)
     manifest: dict[str, object] = {
-        "schema_version": config.schema_version,
+        "format": CORPUS_FORMAT,
         "config": asdict(config),
         "config_sha256": config.digest(),
         "sources": dict(source_metadata),
@@ -1267,19 +1200,14 @@ def publish_corpus(
         "semantic_bridges": bridge_metadata,
         "files": files,
     }
-    if config.schema_version == CORPUS_SCHEMA_VERSION:
-        manifest["tiled_geometry"] = _tiled_geometry_metadata()
-    if config.schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION:
-        manifest["tiled_geometry"] = _tiled_geometry_metadata()
-        manifest["patch32_contract"] = _v5_patch32_contract_metadata()
-        manifest["native_multiscale_geometry"] = _native_multiscale_geometry_metadata(
-            config.naflex_patch_cap
-        )
-    if lexicon_inventory is not None:
-        manifest["prompt_lexicon"] = {
-            "version": lexicon_inventory.version,
-            "content_sha256": lexicon_inventory.content_sha256,
-        }
+    manifest["tiled_geometry"] = _tiled_geometry_metadata()
+    manifest["native_multiscale_geometry"] = _native_multiscale_geometry_metadata(
+        config.naflex_patch_cap
+    )
+    manifest["prompt_lexicon"] = {
+        "version": lexicon_inventory.version,
+        "content_sha256": lexicon_inventory.content_sha256,
+    }
     manifest_payload: bytes = _compact_json(manifest).encode("utf-8") + b"\n"
     temporary_manifest: Path = stage / ".manifest.json.tmp"
     temporary_manifest.write_bytes(manifest_payload)
@@ -1333,7 +1261,7 @@ def _validate_lexical_prompt(
     category_by_id: Mapping[str, Category],
     lexicon_inventory: LexiconInventory,
 ) -> None:
-    """Authenticate one v3 prompt's semantic and lexical identity contract.
+    """Authenticate one corpus prompt's semantic and lexical identity contract.
 
     Args:
         prompt (PromptRecord): Prompt to validate.
@@ -1355,11 +1283,11 @@ def _validate_lexical_prompt(
     target_ids: tuple[str, ...] = prompt.target_category_ids
     surface_ids: tuple[str, ...] = prompt.target_surface_form_ids
     if len(target_ids) not in (1, 2):
-        raise ValueError("v3 prompts require one or two canonical targets")
+        raise ValueError("corpus prompts require one or two canonical targets")
     if target_ids != tuple(sorted(target_ids)) or len(set(target_ids)) != len(
         target_ids
     ):
-        raise ValueError("v3 prompt canonical targets must be distinct and sorted")
+        raise ValueError("corpus prompt canonical targets must be distinct and sorted")
     if len(surface_ids) != len(target_ids):
         raise ValueError(
             "surface-form IDs must align one-to-one with canonical targets"
@@ -1478,7 +1406,7 @@ def _validate_lexical_view_equivalence(
     """Require lexical variants to retain identical route geometry and labels.
 
     Args:
-        prompts (tuple[PromptRecord, ...]): Shared v3 prompts.
+        prompts (tuple[PromptRecord, ...]): Shared corpus prompts.
         rows (tuple[ViewRecord, ...]): Rows from one visual route.
         route (str): Route name used in diagnostics.
 
@@ -1627,166 +1555,68 @@ def _validate_view_rows(
         if row.route == "patch32":
             if (row.grid_height, row.grid_width) != (8, 8):
                 raise ValueError("Patch32 labels must use an 8x8 grid")
-            if config.schema_version in {
-                CORPUS_SCHEMA_VERSION,
-                NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
+            if row.view_kind not in {
+                "patch32_ceil_tile",
+                "patch32_floor_crop_tile",
             }:
-                if row.view_kind not in {
-                    "patch32_ceil_tile",
-                    "patch32_floor_crop_tile",
-                }:
-                    raise ValueError(
-                        f"invalid tiled Patch32 view kind: {row.view_kind}"
-                    )
-                if recipe.crop is None or recipe.canvas is None:
-                    raise ValueError(
-                        f"v4 Patch32 row requires crop and canvas: {row.sample_id}"
-                    )
-                if (recipe.crop.height, recipe.crop.width) != (
-                    PATCH32_TILE_SIZE,
-                    PATCH32_TILE_SIZE,
-                ):
-                    raise ValueError(
-                        f"v4 Patch32 tile is not 256-square: {row.sample_id}"
-                    )
-                if (
-                    recipe.canvas.height % PATCH32_TILE_SIZE != 0
-                    or recipe.canvas.width % PATCH32_TILE_SIZE != 0
-                    or (recipe.crop.top - recipe.canvas.top) % PATCH32_TILE_SIZE != 0
-                    or (recipe.crop.left - recipe.canvas.left) % PATCH32_TILE_SIZE != 0
-                ):
-                    raise ValueError(
-                        f"v4 Patch32 canvas is not aligned: {row.sample_id}"
-                    )
-            else:
-                if row.view_kind not in {"patch32_global", "patch32_tile"}:
-                    raise ValueError(f"invalid Patch32 view kind: {row.view_kind}")
-                if (row.view_kind == "patch32_tile") != (recipe.crop is not None):
-                    raise ValueError(f"Patch32 crop-kind mismatch: {row.sample_id}")
+                raise ValueError(
+                    f"invalid tiled Patch32 view kind: {row.view_kind}"
+                )
+            if recipe.crop is None or recipe.canvas is None:
+                raise ValueError(
+                    f"Patch32 row requires crop and canvas: {row.sample_id}"
+                )
+            if (recipe.crop.height, recipe.crop.width) != (
+                PATCH32_TILE_SIZE,
+                PATCH32_TILE_SIZE,
+            ):
+                raise ValueError(
+                    f"Patch32 tile is not 256-square: {row.sample_id}"
+                )
+            if (
+                recipe.canvas.height % PATCH32_TILE_SIZE != 0
+                or recipe.canvas.width % PATCH32_TILE_SIZE != 0
+                or (recipe.crop.top - recipe.canvas.top) % PATCH32_TILE_SIZE != 0
+                or (recipe.crop.left - recipe.canvas.left) % PATCH32_TILE_SIZE != 0
+            ):
+                raise ValueError(
+                    f"Patch32 canvas is not aligned: {row.sample_id}"
+                )
         if row.route == "naflex":
             if recipe.crop is not None:
                 raise ValueError(f"NaFlex view must be whole-image: {row.sample_id}")
-            if config.schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION:
-                if row.view_kind not in {
-                    NAFLEX_DOWNSCALE_VIEW_KIND,
-                    NAFLEX_NO_DOWNSCALE_VIEW_KIND,
-                }:
-                    raise ValueError(f"invalid v5 NaFlex view kind: {row.view_kind}")
-                if row.view_kind == NAFLEX_DOWNSCALE_VIEW_KIND:
-                    if (
-                        row.requested_patch_cap is not None
-                        or row.selected_patch_cap is not None
-                    ):
-                        raise ValueError(
-                            "v5 downscale view must not claim a patch cap: "
-                            f"{row.sample_id}"
-                        )
-                elif (
-                    row.grid_height * row.grid_width > config.naflex_patch_cap
-                    or row.selected_patch_cap != config.naflex_patch_cap
+            if row.view_kind not in {
+                NAFLEX_DOWNSCALE_VIEW_KIND,
+                NAFLEX_NO_DOWNSCALE_VIEW_KIND,
+            }:
+                raise ValueError(f"invalid NaFlex view kind: {row.view_kind}")
+            if row.view_kind == NAFLEX_DOWNSCALE_VIEW_KIND:
+                if (
+                    row.requested_patch_cap is not None
+                    or row.selected_patch_cap is not None
                 ):
                     raise ValueError(
-                        "v5 no-downscale view violates the selected patch cap: "
+                        "NaFlex downscale view must not claim a patch cap: "
                         f"{row.sample_id}"
                     )
-            else:
-                if row.grid_height * row.grid_width > config.naflex_patch_cap:
-                    raise ValueError("NaFlex view exceeds the selected patch cap")
-                if row.view_kind != "naflex_whole":
-                    raise ValueError(
-                        f"invalid NaFlex whole-image geometry: {row.sample_id}"
-                    )
-        if (
-            config.schema_version
-            in {CORPUS_SCHEMA_VERSION, NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION}
-            and row.route == "patch32"
-            and row.repeat_count != 1
-        ):
-            raise ValueError(
-                f"tiled corpus requires equal tile weights: {row.sample_id}"
-            )
-        if (
-            config.schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION
-            and row.route == "naflex"
-            and row.repeat_count != 1
-        ):
-            raise ValueError(
-                f"corpus v5 requires equal NaFlex view weights: {row.sample_id}"
-            )
-
-
-def _validate_v4_view_rosters(
-    images: Mapping[str, CanonicalImage],
-    prompts: tuple[PromptRecord, ...],
-    patch32_views: tuple[ViewRecord, ...],
-    naflex_views: tuple[ViewRecord, ...],
-    config: BuildConfig,
-) -> None:
-    """Require every prompt to carry its complete deterministic v4 tile set.
-
-    Args:
-        images (Mapping[str, CanonicalImage]): Physical-image lookup.
-        prompts (tuple[PromptRecord, ...]): Shared prompt roster.
-        patch32_views (tuple[ViewRecord, ...]): Published Patch32 rows.
-        naflex_views (tuple[ViewRecord, ...]): Published native-NaFlex rows.
-        config (BuildConfig): Frozen crop seed and geometry contract.
-
-    Returns:
-        None.
-
-    Raises:
-        ValueError: A tile is missing, duplicated, prompt-dependent, or stale.
-    """
-    patch_by_base: dict[str, list[tuple[str, str]]] = {}
-    for row in patch32_views:
-        patch_by_base.setdefault(row.base_example_id, []).append(
-            (row.view_kind, row.vision_view_id)
-        )
-    naflex_counts: dict[str, int] = {}
-    for row in naflex_views:
-        naflex_counts[row.base_example_id] = (
-            naflex_counts.get(row.base_example_id, 0) + 1
-        )
-    expected_by_physical: dict[str, tuple[tuple[str, str], ...]] = {}
-    for prompt in prompts:
-        expected: tuple[tuple[str, str], ...] | None = expected_by_physical.get(
-            prompt.physical_id
-        )
-        if expected is None:
-            image: CanonicalImage = images[prompt.physical_id]
-            expected = tuple(
-                (
-                    branch.view_kind,
-                    geometry_identity(image.physical_id, branch.view_kind, tile),
+            elif (
+                row.grid_height * row.grid_width > config.naflex_patch_cap
+                or row.selected_patch_cap != config.naflex_patch_cap
+            ):
+                raise ValueError(
+                    "NaFlex no-downscale view violates the selected patch cap: "
+                    f"{row.sample_id}"
                 )
-                for branch in patch32_tiled_branches(
-                    image.height,
-                    image.width,
-                    image.physical_id,
-                    config.seed,
-                )
-                for tile in branch.tiles
-            )
-            expected_by_physical[prompt.physical_id] = expected
-        actual: tuple[tuple[str, str], ...] = tuple(
-            sorted(patch_by_base.get(prompt.base_example_id, ()))
-        )
-        if actual != tuple(sorted(expected)):
-            raise ValueError(
-                f"corpus v4 Patch32 tile roster mismatch: {prompt.base_example_id}"
-            )
-        if naflex_counts.get(prompt.base_example_id, 0) != 1:
-            raise ValueError(
-                f"corpus v4 requires one NaFlex view: {prompt.base_example_id}"
-            )
+        if row.repeat_count != 1:
+            raise ValueError(f"corpus requires equal view weights: {row.sample_id}")
 
 
-def _validate_v5_naflex_recipe(
+def _validate_naflex_recipe(
     row: ViewRecord,
     image: CanonicalImage,
     expected: NaFlexRecipe,
 ) -> None:
-    """Authenticate one v5 NaFlex row against its source-derived recipe.
+    """Authenticate one NaFlex row against its source-derived recipe.
 
     Args:
         row (ViewRecord): Published native-multiscale route row.
@@ -1802,7 +1632,7 @@ def _validate_v5_naflex_recipe(
     """
     actual_view: ViewRecipe = recipe_from_view(row)
     if actual_view != expected.view:
-        raise ValueError(f"corpus v5 NaFlex geometry mismatch: {row.sample_id}")
+        raise ValueError(f"corpus NaFlex geometry mismatch: {row.sample_id}")
     expected_vision_id: str = geometry_identity(
         image.physical_id,
         row.view_kind,
@@ -1810,14 +1640,14 @@ def _validate_v5_naflex_recipe(
     )
     if row.vision_view_id != expected_vision_id:
         raise ValueError(
-            f"corpus v5 NaFlex vision-view identity mismatch: {row.sample_id}"
+            f"corpus NaFlex vision-view identity mismatch: {row.sample_id}"
         )
     expected_sample_id: str = sample_identity(
         row.base_example_id,
         expected_vision_id,
     )
     if row.sample_id != expected_sample_id:
-        raise ValueError(f"corpus v5 NaFlex sample identity mismatch: {row.sample_id}")
+        raise ValueError(f"corpus NaFlex sample identity mismatch: {row.sample_id}")
     expected_metadata: tuple[tuple[str, object], ...] = (
         ("requested_patch_cap", expected.requested_cap),
         ("selected_patch_cap", expected.selected_cap),
@@ -1827,22 +1657,22 @@ def _validate_v5_naflex_recipe(
     )
     for field, expected_value in expected_metadata:
         if getattr(row, field) != expected_value:
-            raise ValueError(f"corpus v5 NaFlex {field} mismatch: {row.sample_id}")
+            raise ValueError(f"corpus NaFlex {field} mismatch: {row.sample_id}")
 
 
-def _validate_v5_view_rosters(
+def _validate_view_rosters(
     images: Mapping[str, CanonicalImage],
     prompts: tuple[PromptRecord, ...],
     patch32_views: tuple[ViewRecord, ...],
     naflex_views: tuple[ViewRecord, ...],
     config: BuildConfig,
 ) -> None:
-    """Require exact inherited Patch32 and native-multiscale view rosters.
+    """Require exact tiled Patch32 and native-multiscale view rosters.
 
     Args:
         images (Mapping[str, CanonicalImage]): Physical-image lookup.
         prompts (tuple[PromptRecord, ...]): Shared prompt roster.
-        patch32_views (tuple[ViewRecord, ...]): Inherited v4 Patch32 rows.
+        patch32_views (tuple[ViewRecord, ...]): Tiled Patch32 rows.
         naflex_views (tuple[ViewRecord, ...]): Two native-multiscale rows per prompt.
         config (BuildConfig): Frozen crop seed and no-downscale cap.
 
@@ -1887,7 +1717,7 @@ def _validate_v5_view_rosters(
         )
         if actual_patch != tuple(sorted(expected_patch)):
             raise ValueError(
-                f"corpus v5 Patch32 tile roster mismatch: {prompt.base_example_id}"
+                f"corpus Patch32 tile roster mismatch: {prompt.base_example_id}"
             )
 
         expected_naflex: dict[str, NaFlexRecipe] | None = (
@@ -1898,8 +1728,8 @@ def _validate_v5_view_rosters(
                 naflex_native_multiscale_recipes(
                     image.height,
                     image.width,
-                    selected_cap=M40_NATIVE_MULTISCALE_PATCH_CAP,
-                    requested_cap=M40_NATIVE_MULTISCALE_PATCH_CAP,
+                    selected_cap=config.naflex_patch_cap,
+                    requested_cap=config.naflex_patch_cap,
                 )
             )
             expected_naflex_by_physical[prompt.physical_id] = expected_naflex
@@ -1909,7 +1739,7 @@ def _validate_v5_view_rosters(
         for row in actual_rows:
             expected_recipe: NaFlexRecipe | None = expected_naflex.get(row.view_kind)
             if expected_recipe is not None:
-                _validate_v5_naflex_recipe(row, image, expected_recipe)
+                _validate_naflex_recipe(row, image, expected_recipe)
         expected_roster: tuple[tuple[str, str], ...] = tuple(
             sorted(
                 (
@@ -1924,7 +1754,7 @@ def _validate_v5_view_rosters(
         )
         if actual_naflex != expected_roster:
             raise ValueError(
-                "corpus v5 NaFlex native-multiscale roster mismatch: "
+                "corpus NaFlex native-multiscale roster mismatch: "
                 f"{prompt.base_example_id}"
             )
 
@@ -1936,9 +1766,9 @@ def validate_corpus(
     naflex_views: tuple[ViewRecord, ...],
     config: BuildConfig,
     *,
-    taxonomy: Taxonomy | None = None,
-    surface_lexicon: Mapping[str, tuple[SurfaceForm, ...]] | None = None,
-) -> None:
+    taxonomy: Taxonomy,
+    surface_lexicon: Mapping[str, tuple[SurfaceForm, ...]],
+) -> LexiconInventory:
     """Enforce hard leakage, route-roster, and label-shape gates.
 
     Args:
@@ -1946,35 +1776,22 @@ def validate_corpus(
         prompts (tuple[PromptRecord, ...]): Shared prompts.
         patch32_views (tuple[ViewRecord, ...]): Patch32 rows.
         naflex_views (tuple[ViewRecord, ...]): NaFlex rows.
-        config (BuildConfig): Selected cap and schema config.
-        taxonomy (Taxonomy | None): Canonical vocabulary required by v3-v5.
-        surface_lexicon (Mapping[str, tuple[SurfaceForm, ...]] | None): Complete
-            versioned prompt lexicon required by v3-v5.
+        config (BuildConfig): Corpus geometry configuration.
+        taxonomy (Taxonomy): Canonical vocabulary required for this corpus.
+        surface_lexicon (Mapping[str, tuple[SurfaceForm, ...]]): Complete
+            versioned prompt lexicon required for this corpus.
 
     Returns:
-        None.
+        LexiconInventory: Validated surface forms for publication.
 
     Raises:
         ValueError: Any hard corpus invariant fails.
     """
-    if config.schema_version not in SUPPORTED_CORPUS_SCHEMA_VERSIONS:
-        raise ValueError(f"unknown M4.0 schema: {config.schema_version}")
-    lexicon_inventory: LexiconInventory | None = None
-    category_by_id: dict[str, Category] = {}
-    if config.schema_version in {
-        PREVIOUS_CORPUS_SCHEMA_VERSION,
-        CORPUS_SCHEMA_VERSION,
-        NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-    }:
-        if taxonomy is None:
-            raise ValueError("corpus v3-v5 validation requires the canonical taxonomy")
-        if surface_lexicon is None:
-            raise ValueError("corpus v3-v5 validation requires the surface lexicon")
-        lexicon_inventory = _surface_lexicon_inventory(taxonomy, surface_lexicon)
-        category_by_id = {
-            category.category_id: category for category in taxonomy.categories
-        }
-        _semantic_bridge_metadata(taxonomy)
+    lexicon_inventory = _surface_lexicon_inventory(taxonomy, surface_lexicon)
+    category_by_id = {
+        category.category_id: category for category in taxonomy.categories
+    }
+    _semantic_bridge_metadata(taxonomy)
     image_by_id: dict[str, CanonicalImage] = {
         image.physical_id: image for image in images
     }
@@ -2009,13 +1826,12 @@ def validate_corpus(
             raise ValueError(
                 f"prompt/image source provenance mismatch: {prompt.base_example_id}"
             )
-        if lexicon_inventory is not None:
-            _validate_lexical_prompt(
-                prompt,
-                image,
-                category_by_id,
-                lexicon_inventory,
-            )
+        _validate_lexical_prompt(
+            prompt,
+            image,
+            category_by_id,
+            lexicon_inventory,
+        )
     patch_base: set[str] = {view.base_example_id for view in patch32_views}
     naflex_base: set[str] = {view.base_example_id for view in naflex_views}
     if patch_base != prompt_ids or naflex_base != prompt_ids:
@@ -2030,22 +1846,13 @@ def validate_corpus(
         seen_sample_ids=seen_sample_ids,
         vision_signatures=vision_signatures,
     )
-    if config.schema_version == CORPUS_SCHEMA_VERSION:
-        _validate_v4_view_rosters(
-            image_by_id,
-            prompts,
-            patch32_views,
-            naflex_views,
-            config,
-        )
-    if config.schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION:
-        _validate_v5_view_rosters(
-            image_by_id,
-            prompts,
-            patch32_views,
-            naflex_views,
-            config,
-        )
+    _validate_view_rosters(
+        image_by_id,
+        prompts,
+        patch32_views,
+        naflex_views,
+        config,
+    )
     _validate_view_rows(
         naflex_views,
         expected_route="naflex",
@@ -2054,21 +1861,21 @@ def validate_corpus(
         seen_sample_ids=seen_sample_ids,
         vision_signatures=vision_signatures,
     )
-    if lexicon_inventory is not None:
-        _validate_lexical_view_equivalence(
-            prompts,
-            patch32_views,
-            route="patch32",
-        )
-        _validate_lexical_view_equivalence(
-            prompts,
-            naflex_views,
-            route="naflex",
-        )
+    _validate_lexical_view_equivalence(
+        prompts,
+        patch32_views,
+        route="patch32",
+    )
+    _validate_lexical_view_equivalence(
+        prompts,
+        naflex_views,
+        route="naflex",
+    )
+    return lexicon_inventory
 
 
 def _published_surface_lexicon(corpus_dir: Path) -> LexiconInventory:
-    """Read and authenticate the v3 lexicon nested in the vocabulary table.
+    """Read and authenticate the corpus lexicon nested in the vocabulary table.
 
     Args:
         corpus_dir (Path): Published corpus root.
@@ -2084,7 +1891,7 @@ def _published_surface_lexicon(corpus_dir: Path) -> LexiconInventory:
     path: Path = corpus_dir / "vocabulary.parquet"
     parquet_file: pq.ParquetFile = pq.ParquetFile(path)
     if parquet_file.schema_arrow != VOCABULARY_SCHEMA:
-        raise ValueError("v3 vocabulary schema mismatch")
+        raise ValueError("corpus vocabulary schema mismatch")
     table: pa.Table = pq.read_table(
         path,
         columns=["category_id", "surface_forms"],
@@ -2097,19 +1904,19 @@ def _published_surface_lexicon(corpus_dir: Path) -> LexiconInventory:
         category_id_value: object = category_row.get("category_id")
         raw_forms: object = category_row.get("surface_forms")
         if not isinstance(category_id_value, str) or not category_id_value:
-            raise ValueError("v3 vocabulary contains an invalid category ID")
+            raise ValueError("corpus vocabulary contains an invalid category ID")
         if category_id_value in category_ids:
             raise ValueError(
-                f"v3 vocabulary duplicates category ID: {category_id_value}"
+                f"corpus vocabulary duplicates category ID: {category_id_value}"
             )
         category_ids.add(category_id_value)
         if not isinstance(raw_forms, list) or not raw_forms:
             raise ValueError(
-                f"v3 vocabulary category lacks surface forms: {category_id_value}"
+                f"corpus vocabulary category lacks surface forms: {category_id_value}"
             )
         for raw_form in raw_forms:
             if not isinstance(raw_form, dict):
-                raise ValueError("v3 vocabulary surface-form row is malformed")
+                raise ValueError("corpus vocabulary surface-form row is malformed")
             string_fields: tuple[str, ...] = (
                 "surface_form_id",
                 "canonical_category_id",
@@ -2123,15 +1930,15 @@ def _published_surface_lexicon(corpus_dir: Path) -> LexiconInventory:
                 value: object = raw_form.get(field)
                 if not isinstance(value, str) or not value:
                     raise ValueError(
-                        f"v3 vocabulary surface-form field is invalid: {field}"
+                        f"corpus vocabulary surface-form field is invalid: {field}"
                     )
                 values[field] = value
             eligibility: object = raw_form.get("prompt_eligible")
             if not isinstance(eligibility, bool):
-                raise ValueError("v3 vocabulary prompt_eligible is not Boolean")
+                raise ValueError("corpus vocabulary prompt_eligible is not Boolean")
             if values["canonical_category_id"] != category_id_value:
                 raise ValueError(
-                    "v3 vocabulary surface form is nested under the wrong category"
+                    "corpus vocabulary surface form is nested under the wrong category"
                 )
             if values["lexicon_version"] != LEXICON_VERSION:
                 raise ValueError(
@@ -2179,11 +1986,11 @@ def _published_surface_lexicon(corpus_dir: Path) -> LexiconInventory:
     )
 
 
-def _verify_v3_manifest_metadata(
+def _verify_prompt_metadata(
     corpus_dir: Path,
     manifest: Mapping[str, object],
 ) -> None:
-    """Verify versioned prompt and semantic policy metadata for corpus v3.
+    """Verify versioned prompt and semantic policy metadata for the spatial corpus.
 
     Args:
         corpus_dir (Path): Published corpus root.
@@ -2198,47 +2005,47 @@ def _verify_v3_manifest_metadata(
     """
     template_metadata: object = manifest.get("prompt_templates")
     if not isinstance(template_metadata, dict):
-        raise ValueError("v3 manifest lacks prompt-template metadata")
+        raise ValueError("corpus manifest lacks prompt-template metadata")
     if template_metadata.get("version") != TEMPLATE_SET_VERSION:
         raise ValueError(
-            "unsupported v3 prompt-template version: "
+            "unsupported corpus prompt-template version: "
             f"{template_metadata.get('version')!r}"
         )
     lexicon_metadata: object = manifest.get("prompt_lexicon")
     if not isinstance(lexicon_metadata, dict):
-        raise ValueError("v3 manifest lacks prompt-lexicon metadata")
+        raise ValueError("corpus manifest lacks prompt-lexicon metadata")
     if lexicon_metadata.get("version") != LEXICON_VERSION:
         raise ValueError(
-            "unsupported v3 prompt-lexicon version: "
+            "unsupported corpus prompt-lexicon version: "
             f"{lexicon_metadata.get('version')!r}"
         )
     published_lexicon: LexiconInventory = _published_surface_lexicon(corpus_dir)
     if lexicon_metadata.get("content_sha256") != published_lexicon.content_sha256:
-        raise ValueError("v3 manifest prompt-lexicon content digest mismatch")
+        raise ValueError("corpus manifest prompt-lexicon content digest mismatch")
     bridge_metadata: object = manifest.get("semantic_bridges")
     if not isinstance(bridge_metadata, dict):
-        raise ValueError("v3 manifest lacks semantic-bridge metadata")
+        raise ValueError("corpus manifest lacks semantic-bridge metadata")
     bridge_version: object = bridge_metadata.get("version")
     bridge_digest: object = bridge_metadata.get("content_sha256")
     bridge_policy: object = bridge_metadata.get("policy")
     if not isinstance(bridge_version, str) or not bridge_version:
-        raise ValueError("v3 semantic-bridge version is malformed")
+        raise ValueError("corpus semantic-bridge version is malformed")
     if not isinstance(bridge_digest, str) or not isinstance(bridge_policy, dict):
-        raise ValueError("v3 semantic-bridge content metadata is malformed")
+        raise ValueError("corpus semantic-bridge content metadata is malformed")
     if bridge_policy.get("version") != bridge_version:
-        raise ValueError("v3 semantic-bridge policy/version mismatch")
+        raise ValueError("corpus semantic-bridge policy/version mismatch")
     expected_bridge_digest: str = sha256(
         _compact_json(bridge_policy).encode("utf-8")
     ).hexdigest()
     if bridge_digest != expected_bridge_digest:
-        raise ValueError("v3 semantic-bridge content digest mismatch")
+        raise ValueError("corpus semantic-bridge content digest mismatch")
 
 
-def _verify_v4_manifest_metadata(
+def _verify_view_schema(
     corpus_dir: Path,
     manifest: Mapping[str, object],
 ) -> None:
-    """Verify corpus-v4 tiled geometry metadata and exact view schemas.
+    """Verify tiled corpus tiled geometry metadata and exact view schemas.
 
     Args:
         corpus_dir (Path): Published corpus root.
@@ -2252,7 +2059,7 @@ def _verify_v4_manifest_metadata(
     """
     geometry_metadata: object = manifest.get("tiled_geometry")
     if geometry_metadata != _tiled_geometry_metadata():
-        raise ValueError("v4 manifest tiled-geometry metadata mismatch")
+        raise ValueError("corpus manifest tiled-geometry metadata mismatch")
     raw_files: object = manifest.get("files")
     if not isinstance(raw_files, list):
         raise ValueError("manifest files inventory is malformed")
@@ -2268,14 +2075,14 @@ def _verify_v4_manifest_metadata(
         ):
             view_paths.append(corpus_dir / relative)
     if not view_paths:
-        raise ValueError("v4 manifest lacks view Parquet shards")
+        raise ValueError("corpus manifest lacks view Parquet shards")
     for path in view_paths:
         if pq.ParquetFile(path).schema_arrow != VIEW_SCHEMA:
-            raise ValueError(f"v4 view schema mismatch: {path.relative_to(corpus_dir)}")
+            raise ValueError(f"corpus view schema mismatch: {path.relative_to(corpus_dir)}")
 
 
-def _verify_v5_manifest_metadata(manifest: Mapping[str, object]) -> None:
-    """Verify corpus-v5 native-multiscale and inherited Patch32 metadata.
+def _verify_geometry_config(manifest: Mapping[str, object]) -> None:
+    """Verify native-multiscale geometry and its configuration.
 
     Args:
         manifest (Mapping[str, object]): Parsed and file-authenticated manifest.
@@ -2286,64 +2093,23 @@ def _verify_v5_manifest_metadata(manifest: Mapping[str, object]) -> None:
     Raises:
         ValueError: Configuration or either geometry contract is malformed.
     """
-    raw_config: object = manifest.get("config")
+    raw_config = manifest.get("config")
     if not isinstance(raw_config, dict):
-        raise ValueError("v5 manifest config is malformed")
-    patch_cap: object = raw_config.get("naflex_patch_cap")
-    if (
-        not isinstance(patch_cap, int)
-        or isinstance(patch_cap, bool)
-        or patch_cap != M40_NATIVE_MULTISCALE_PATCH_CAP
-    ):
-        raise ValueError(
-            f"v5 manifest requires NaFlex patch cap {M40_NATIVE_MULTISCALE_PATCH_CAP}"
-        )
-    if manifest.get("patch32_contract") != _v5_patch32_contract_metadata():
-        raise ValueError("v5 manifest inherited Patch32 contract mismatch")
-    expected_native: dict[str, object] = _native_multiscale_geometry_metadata(patch_cap)
+        raise ValueError("corpus manifest config is malformed")
+    config = BuildConfig(**raw_config)
+    if manifest.get("config_sha256") != config.digest():
+        raise ValueError("corpus configuration digest mismatch")
+    expected_native = _native_multiscale_geometry_metadata(config.naflex_patch_cap)
     if manifest.get("native_multiscale_geometry") != expected_native:
-        raise ValueError("v5 manifest native-multiscale geometry metadata mismatch")
+        raise ValueError("corpus manifest native-multiscale geometry metadata mismatch")
 
 
-def verify_manifest(
-    corpus_dir: Path,
-    *,
-    required_schema: str | None = None,
-) -> dict[str, object]:
-    """Verify schema and every recorded file digest before consumption.
-
-    ``required_schema`` is deliberately explicit instead of being inferred
-    from a directory name.  Corrected production entrypoints use it to prevent
-    a valid legacy manifest from being accepted at a version-two destination,
-    while diagnostic callers may omit it to retain read-only v1 support.
-
-    Args:
-        corpus_dir (Path): Published corpus root.
-        required_schema (str | None): Exact schema required by the caller, or
-            ``None`` to accept every supported historical schema.
-
-    Returns:
-        dict[str, object]: Parsed manifest.
-
-    Raises:
-        FileNotFoundError: Completion marker or shard is absent.
-        ValueError: Schema or file digest does not match.
-    """
-    manifest_path: Path = corpus_dir / "manifest.json"
-    manifest: dict[str, object] = json.loads(manifest_path.read_text(encoding="utf-8"))
-    schema_version: object = manifest.get("schema_version")
-    if schema_version not in SUPPORTED_CORPUS_SCHEMA_VERSIONS:
-        raise ValueError(f"unknown M4.0 schema: {schema_version}")
-    if (
-        required_schema is not None
-        and required_schema not in SUPPORTED_CORPUS_SCHEMA_VERSIONS
-    ):
-        raise ValueError(f"unsupported required M4.0 schema: {required_schema}")
-    if required_schema is not None and schema_version != required_schema:
-        raise ValueError(
-            "M4.0 schema requirement mismatch: "
-            f"required={required_schema} actual={schema_version}"
-        )
+def verify_manifest(corpus_dir: Path) -> dict[str, object]:
+    """Verify the spatial corpus format and every recorded file digest."""
+    manifest_path = corpus_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("format") != CORPUS_FORMAT:
+        raise ValueError(f"unsupported spatial corpus format in {manifest_path}")
     raw_files: object = manifest.get("files")
     if not isinstance(raw_files, list):
         raise ValueError("manifest files inventory is malformed")
@@ -2357,19 +2123,9 @@ def verify_manifest(
         path: Path = corpus_dir / relative
         if file_sha256(path) != expected:
             raise ValueError(f"digest mismatch: {relative}")
-    if schema_version in {
-        PREVIOUS_CORPUS_SCHEMA_VERSION,
-        CORPUS_SCHEMA_VERSION,
-        NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-    }:
-        _verify_v3_manifest_metadata(corpus_dir, manifest)
-    if schema_version in {
-        CORPUS_SCHEMA_VERSION,
-        NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-    }:
-        _verify_v4_manifest_metadata(corpus_dir, manifest)
-    if schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION:
-        _verify_v5_manifest_metadata(manifest)
+    _verify_prompt_metadata(corpus_dir, manifest)
+    _verify_view_schema(corpus_dir, manifest)
+    _verify_geometry_config(manifest)
     return manifest
 
 

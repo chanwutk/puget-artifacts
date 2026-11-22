@@ -19,7 +19,7 @@ PATCH32_TILED_GEOMETRY_VERSION: str = "m4.0-patch32-tiled-v1"
 PATCH32_TILE_SIZE: int = 256
 # Native NaFlex consumes one token per 16-square image patch.
 NAFLEX_PATCH_SIZE: int = 16
-# Versioned policy and view-kind names are part of corpus-v5 identity.
+# Fixed identifiers record the geometry policy used for these views.
 NAFLEX_NATIVE_MULTISCALE_GEOMETRY_VERSION: str = "m4.0-naflex-native-multiscale-v1"
 NAFLEX_DOWNSCALE_VIEW_KIND: str = "naflex_downscale"
 NAFLEX_NO_DOWNSCALE_VIEW_KIND: str = "naflex_no_downscale"
@@ -72,7 +72,7 @@ class ViewRecipe:
         grid_width (int): Output scorer-token columns.
         interpolation (str): RGB interpolation contract.
         canvas (CropBox | None): Optional enclosing aligned canvas in resized
-            image coordinates. Corpus v4 tiles use this to retain their global
+            image coordinates. Patch32 tiles use this to retain their global
             position after an outer crop.
     """
 
@@ -198,76 +198,6 @@ def short_edge_resize(height: int, width: int, edge: int = 256) -> tuple[int, in
     return round_half_up(height * scale), round_half_up(width * scale)
 
 
-def tile_origins(length: int, tile_size: int = 256) -> tuple[int, ...]:
-    """Enumerate regular origins plus one edge-aligned remainder tile.
-
-    Args:
-        length (int): Aligned image-axis length.
-        tile_size (int): Square tile size.
-
-    Returns:
-        tuple[int, ...]: Sorted distinct origins.
-
-    Raises:
-        ValueError: The aligned length is smaller than the tile.
-    """
-    if tile_size <= 0 or length < tile_size:
-        raise ValueError("length must be at least one positive tile")
-    origins: list[int] = list(range(0, length - tile_size + 1, tile_size))
-    origins.append(length - tile_size)
-    return tuple(sorted(set(origins)))
-
-
-def deployment_tiles(
-    height: int, width: int, tile_size: int = 256
-) -> tuple[CropBox, ...]:
-    """Return the top-to-bottom, left-to-right deployment tile grid.
-
-    Args:
-        height (int): Resized image height.
-        width (int): Resized image width.
-        tile_size (int): Square crop side.
-
-    Returns:
-        tuple[CropBox, ...]: Deterministically ordered half-open crops.
-    """
-    rows: tuple[int, ...] = tile_origins(height, tile_size)
-    columns: tuple[int, ...] = tile_origins(width, tile_size)
-    return tuple(
-        CropBox(top, left, top + tile_size, left + tile_size)
-        for top in rows
-        for left in columns
-    )
-
-
-def patch32_global_recipe() -> ViewRecipe:
-    """Create the fixed 256-square whole-image recipe.
-
-    Returns:
-        ViewRecipe: Fixed Patch32 global recipe.
-    """
-    return ViewRecipe(256, 256, None, 8, 8)
-
-
-def patch32_tile_recipes(height: int, width: int) -> tuple[ViewRecipe, ...]:
-    """Create all deployment-tile recipes after optional short-edge upscaling.
-
-    Args:
-        height (int): Source height.
-        width (int): Source width.
-
-    Returns:
-        tuple[ViewRecipe, ...]: Complete deterministic tile inventory.
-    """
-    resized_height: int
-    resized_width: int
-    resized_height, resized_width = short_edge_resize(height, width)
-    crops: tuple[CropBox, ...] = deployment_tiles(resized_height, resized_width)
-    return tuple(
-        ViewRecipe(resized_height, resized_width, crop, 8, 8) for crop in crops
-    )
-
-
 def _ceil_to_multiple(value: int, multiple: int) -> int:
     """Round one positive integer upward to a positive multiple.
 
@@ -333,7 +263,7 @@ def _aligned_canvas_tiles(
         tuple[ViewRecipe, ...]: Non-overlapping 256-square tile recipes.
 
     Raises:
-        ValueError: Canvas bounds or alignment violate the v4 contract.
+        ValueError: Canvas bounds or alignment violate the tile contract.
     """
     if resize_height <= 0 or resize_width <= 0:
         raise ValueError("resize dimensions must be positive")
@@ -373,7 +303,7 @@ def patch32_tiled_branches(
     physical_id: str,
     seed: int = 42,
 ) -> tuple[Patch32TiledBranch, ...]:
-    """Build the complete corpus-v4 ceil and optional floor-crop branches.
+    """Build the complete ceil and optional floor-crop branches.
 
     The ceil branch directly stretches each source axis to its next multiple of
     256. The optional floor branch first raises a sub-256 short edge while
@@ -457,115 +387,8 @@ def patch32_tiled_branches(
     return tuple(branches)
 
 
-def naflex_recipe(
-    height: int,
-    width: int,
-    selected_cap: int = 3_600,
-    requested_cap: int = 3_600,
-) -> NaFlexRecipe:
-    """Choose an aspect-preserving patch16 grid under the settled policy.
-
-    Args:
-        height (int): Source height in pixels.
-        width (int): Source width in pixels.
-        selected_cap (int): Memory-approved maximum patch count.
-        requested_cap (int): Original requested cap retained for reporting.
-
-    Returns:
-        NaFlexRecipe: Selected dimensions and branch metadata.
-
-    Raises:
-        ValueError: Dimensions are below 16, caps are invalid, or no grid fits.
-    """
-    if height < 16 or width < 16:
-        raise ValueError("NaFlex source axes must each contain at least 16 pixels")
-    if selected_cap <= 0 or requested_cap < selected_cap:
-        raise ValueError("patch caps must be positive and selected <= requested")
-    native_area: float = (height / 16.0) * (width / 16.0)
-    if native_area > selected_cap:
-        target_scale: float = math.sqrt(selected_cap / native_area)
-        bucket: str = "downscaled_to_cap"
-    elif native_area >= min(1_600, selected_cap) and native_area < selected_cap:
-        target_scale = min(math.sqrt(selected_cap / native_area), 1.5)
-        bucket = "upscaled_to_cap"
-    else:
-        target_scale = 1.0
-        bucket = (
-            "native_at_cap"
-            if math.isclose(native_area, float(selected_cap))
-            else "native_below_1600"
-        )
-    target_grid_height: float = target_scale * height / 16.0
-    target_grid_width: float = target_scale * width / 16.0
-    height_options: tuple[int, ...] = tuple(
-        sorted(
-            {
-                max(1, math.floor(target_grid_height)),
-                max(1, math.ceil(target_grid_height)),
-            }
-        )
-    )
-    width_options: tuple[int, ...] = tuple(
-        sorted(
-            {
-                max(1, math.floor(target_grid_width)),
-                max(1, math.ceil(target_grid_width)),
-            }
-        )
-    )
-    candidates: list[tuple[tuple[float, float, int, int, int], int, int]] = []
-    source_aspect: float = height / width
-    for grid_height in height_options:
-        for grid_width in width_options:
-            patch_count: int = grid_height * grid_width
-            height_scale: float = 16.0 * grid_height / height
-            width_scale: float = 16.0 * grid_width / width
-            if (
-                patch_count > selected_cap
-                or max(height_scale, width_scale) > 1.5 + 1e-12
-            ):
-                continue
-            aspect_error: float = abs(
-                math.log((grid_height / grid_width) / source_aspect)
-            )
-            distance: float = (
-                (grid_height - target_grid_height) / target_grid_height
-            ) ** 2 + ((grid_width - target_grid_width) / target_grid_width) ** 2
-            key: tuple[float, float, int, int, int] = (
-                aspect_error,
-                distance,
-                -patch_count,
-                grid_height,
-                grid_width,
-            )
-            candidates.append((key, grid_height, grid_width))
-    if not candidates:
-        raise ValueError(f"no NaFlex grid fits selected cap {selected_cap}")
-    candidates.sort(key=lambda item: item[0])
-    grid_height: int = candidates[0][1]
-    grid_width: int = candidates[0][2]
-    applied_scale: float = math.sqrt(
-        ((16 * grid_height) * (16 * grid_width)) / (height * width)
-    )
-    view: ViewRecipe = ViewRecipe(
-        resize_height=16 * grid_height,
-        resize_width=16 * grid_width,
-        crop=None,
-        grid_height=grid_height,
-        grid_width=grid_width,
-    )
-    return NaFlexRecipe(
-        view=view,
-        requested_cap=requested_cap,
-        selected_cap=selected_cap,
-        native_patch_area=native_area,
-        scale=applied_scale,
-        bucket=bucket,
-    )
-
-
 def naflex_downscale_recipe(height: int, width: int) -> NaFlexRecipe:
-    """Create the corpus-v5 half-resolution whole-image NaFlex view.
+    """Create the half-resolution whole-image NaFlex view.
 
     Each source axis is independently rounded to its nearest multiple of 32,
     with exact ties rounded upward, and is then halved.  The resulting axes are
@@ -685,7 +508,7 @@ def naflex_no_downscale_recipe(
     selected_cap: int = 3_600,
     requested_cap: int = 3_600,
 ) -> NaFlexRecipe:
-    """Create the corpus-v5 native-size whole-image NaFlex view.
+    """Create the native-size whole-image NaFlex view.
 
     Source axes are independently rounded to their nearest multiple of 16 with
     positive half-up ties.  Only a resulting grid above ``selected_cap`` is
@@ -756,7 +579,7 @@ def naflex_native_multiscale_recipes(
     selected_cap: int = 3_600,
     requested_cap: int = 3_600,
 ) -> tuple[tuple[str, NaFlexRecipe], ...]:
-    """Return both ordered corpus-v5 native-NaFlex transformations.
+    """Return both ordered native-NaFlex transformations.
 
     Args:
         height (int): Original source height in pixels.
@@ -931,99 +754,6 @@ def token_labels(
     return labels, disagreement
 
 
-def _uniform_tile_key(
-    seed: int,
-    selection_identity: str,
-    role: str,
-    crop: CropBox,
-) -> str:
-    """Return a content hash used as a deterministic uniform ordering.
-
-    Args:
-        seed (int): Global seed.
-        selection_identity (str): Surface-independent semantic identity.
-        role (str): Selection role.
-        crop (CropBox): Candidate tile.
-
-    Returns:
-        str: Hexadecimal ordering key.
-    """
-    payload: str = (
-        f"{seed}\0{selection_identity}\0{role}\0{crop.top},{crop.left},"
-        f"{crop.bottom},{crop.right}"
-    )
-    return sha256(payload.encode("utf-8")).hexdigest()
-
-
-def select_patch32_tiles(
-    recipes: tuple[ViewRecipe, ...],
-    resized_category_masks: dict[str, BoolMask],
-    target_category_ids: tuple[str, ...],
-    target_present: bool,
-    selection_identity: str,
-    seed: int = 42,
-    limit: int = 4,
-) -> tuple[ViewRecipe, ...]:
-    """Select target-reserved and deterministic filler Patch32 tiles.
-
-    Args:
-        recipes (tuple[ViewRecipe, ...]): Complete deployment tile inventory.
-        resized_category_masks (dict[str, BoolMask]): Masks already resized to
-            the recipes' common pre-crop geometry.
-        target_category_ids (tuple[str, ...]): Requested canonical categories.
-        target_present (bool): Whether this is a source-positive prompt.
-        selection_identity (str): Stable surface-independent prompt identity.
-        seed (int): Global deterministic seed.
-        limit (int): Maximum number of distinct tiles.
-
-    Returns:
-        tuple[ViewRecipe, ...]: Selected recipes in reservation/filler order.
-    """
-    if limit <= 0:
-        raise ValueError("tile limit must be positive")
-    if len(recipes) <= limit:
-        return recipes
-    selected: list[ViewRecipe] = []
-    if target_present:
-        for category_id in target_category_ids:
-            category_mask: BoolMask | None = resized_category_masks.get(category_id)
-            if category_mask is None:
-                continue
-            ranked: list[tuple[int, int, int, int, ViewRecipe]] = []
-            for recipe in recipes:
-                if recipe.crop is None:
-                    continue
-                crop: CropBox = recipe.crop
-                tile_mask: BoolMask = category_mask[
-                    crop.top : crop.bottom, crop.left : crop.right
-                ]  # (256, 256)
-                labels: BoolMask
-                labels, _ = token_labels(tile_mask, 8, 8)
-                ranked.append(
-                    (
-                        -int(labels.sum()),
-                        -int(tile_mask.sum()),
-                        crop.top,
-                        crop.left,
-                        recipe,
-                    )
-                )
-            ranked.sort(key=lambda item: item[:4])
-            if ranked and ranked[0][4] not in selected:
-                selected.append(ranked[0][4])
-    unused: list[ViewRecipe] = [recipe for recipe in recipes if recipe not in selected]
-    unused.sort(
-        key=lambda recipe: _uniform_tile_key(
-            seed,
-            selection_identity,
-            "filler",
-            recipe.crop if recipe.crop is not None else CropBox(0, 0, 0, 0),
-        )
-    )
-    selected.extend(unused[: max(0, limit - len(selected))])
-    return tuple(selected[:limit])
-
-
 def geometry_identity(physical_id: str, kind: str, recipe: ViewRecipe) -> str:
     """Derive a prompt-independent visual-view ID.
 
@@ -1043,7 +773,7 @@ def geometry_identity(physical_id: str, kind: str, recipe: ViewRecipe) -> str:
         f"{physical_id}\0{kind}\0{recipe.resize_height}x{recipe.resize_width}\0"
         f"{crop_text}\0{recipe.grid_height}x{recipe.grid_width}"
     )
-    # Preserve byte-identical historical identities when no v4 canvas exists.
+    # Include the enclosing canvas when it contributes to the geometry.
     if recipe.canvas is not None:
         canvas: CropBox = recipe.canvas
         payload += f"\0canvas:{canvas.top},{canvas.left},{canvas.bottom},{canvas.right}"

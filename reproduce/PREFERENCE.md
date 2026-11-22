@@ -49,7 +49,7 @@ TEMPORAL_WEIGHT=$(pos_weight "$WORK/preference-train/batches.json" target_frame_
 torchrun --nproc-per-node=8 -m puget.training.train --stage 3 \\
   --batches "$WORK/preference-train" --initial "$WORK/temporal" \\
   --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
-  --gradient-accumulation 6 --output "$WORK/preference-run"
+  --output "$WORK/preference-run"
 python -m reproduce.validate --stage 3 --run "$WORK/preference-run" \\
   --batches "$WORK/preference-validation" --initial "$WORK/temporal" \\
   --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\

@@ -126,6 +126,8 @@ def _candidate_name(name: str) -> str:
 def build_parameter_groups(
     model: torch.nn.Module,
     peaks: OptimizerPeaks,
+    *,
+    weight_decay: float = 0.01,
 ) -> list[AdamWParameterGroup]:
     """Build AdamW cells from model ownership and HF decay rules.
 
@@ -136,6 +138,7 @@ def build_parameter_groups(
     Args:
         model (torch.nn.Module): Concrete relevance training module.
         peaks (OptimizerPeaks): Linked peak rates.
+        weight_decay (float): Decay for parameters eligible for regularization.
 
     Returns:
         list[AdamWParameterGroup]: Nonempty groups in stable role/decay order.
@@ -190,12 +193,12 @@ def build_parameter_groups(
                 "temporal_queries",
             }
         )
-        decay: float = 0.01 if name in decay_names and not explicit_no_decay else 0.0
+        decay: float = weight_decay if name in decay_names and not explicit_no_decay else 0.0
         grouped.setdefault((role, decay), []).append((name, parameter))
     result: list[AdamWParameterGroup] = []
     for role_value in ("inherited", "new_path", "text_tail", "vision_tail"):
         role: LearningRateRole = cast(LearningRateRole, role_value)
-        for decay in (0.01, 0.0):
+        for decay in dict.fromkeys((weight_decay, 0.0)):
             members: list[tuple[str, torch.nn.Parameter]] = grouped.get(
                 (role, decay), []
             )

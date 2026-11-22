@@ -4,33 +4,24 @@ from __future__ import annotations
 
 import multiprocessing
 from concurrent.futures import Future, ProcessPoolExecutor
-from dataclasses import replace
 from hashlib import sha256
 from typing import NamedTuple
 
-from .config import (
-    BuildConfig,
-    CORPUS_SCHEMA_VERSION,
-    NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-)
+from .config import BuildConfig
 from .geometry import (
     BoolMask,
     CropBox,
     geometry_identity,
     naflex_native_multiscale_recipes,
-    naflex_recipe,
     NaFlexRecipe,
-    patch32_global_recipe,
-    patch32_tile_recipes,
     patch32_tiled_branches,
     Patch32TiledBranch,
     resize_mask,
-    select_patch32_tiles,
     token_labels,
     ViewRecipe,
 )
 from .masks import requested_union, union_category_masks
-from .records import CanonicalImage, PromptRecord, Split, ViewRecord
+from .records import CanonicalImage, PromptRecord, ViewRecord
 
 
 class RasterizedLabels(NamedTuple):
@@ -278,27 +269,26 @@ def _rasterize_labels(
     )
 
 
-def _expand_tiled_views_serial(
+def _expand_views_serial(
     images: tuple[CanonicalImage, ...],
     prompts: tuple[PromptRecord, ...],
     config: BuildConfig,
 ) -> tuple[tuple[ViewRecord, ...], tuple[ViewRecord, ...]]:
-    """Expand v4/v5 prompts into tiled Patch32 and whole-image NaFlex views.
+    """Expand prompts into tiled Patch32 and whole-image NaFlex views.
 
     Every prompt attached to one physical image receives the same deterministic
     tile geometry. No target-aware selection is performed, so negative tiles
-    and lexical variants retain the complete branch roster. Corpus v4 retains
-    its historical single NaFlex recipe; opt-in v5 emits both native-multiscale
-    recipes while preserving the exact v4 Patch32 rows.
+    and lexical variants retain the complete branch roster. NaFlex emits both
+    native-multiscale views.
 
     Args:
         images (tuple[CanonicalImage, ...]): Canonical physical images.
         prompts (tuple[PromptRecord, ...]): Shared base prompts.
-        config (BuildConfig): Frozen v4/v5 geometry and label settings.
+        config (BuildConfig): Frozen geometry and label settings.
 
     Returns:
         tuple[tuple[ViewRecord, ...], tuple[ViewRecord, ...]]: Patch32 tiled
-            rows and schema-selected NaFlex rows, each sorted by sample ID.
+            rows and native-multiscale NaFlex rows, each sorted by sample ID.
     """
     prompts_by_image: dict[str, list[PromptRecord]] = {}
     for prompt in prompts:
@@ -333,25 +323,12 @@ def _expand_tiled_views_serial(
             config.seed,
         )
         naflex_recipes: tuple[tuple[str, NaFlexRecipe], ...]
-        if config.schema_version == NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION:
-            naflex_recipes = naflex_native_multiscale_recipes(
-                image.height,
-                image.width,
-                selected_cap=config.naflex_patch_cap,
-                requested_cap=3_600,
-            )
-        else:
-            naflex_recipes = (
-                (
-                    "naflex_whole",
-                    naflex_recipe(
-                        image.height,
-                        image.width,
-                        selected_cap=config.naflex_patch_cap,
-                        requested_cap=3_600,
-                    ),
-                ),
-            )
+        naflex_recipes = naflex_native_multiscale_recipes(
+            image.height,
+            image.width,
+            selected_cap=config.naflex_patch_cap,
+            requested_cap=config.naflex_patch_cap,
+        )
 
         # Branches can share a resize geometry. Cache each category and valid
         # mask at most once per distinct geometry, then take inexpensive views
@@ -424,7 +401,7 @@ def _expand_tiled_views_serial(
                 valid_mask: BoolMask = resized_valid[geometry_key]
                 for tile_recipe in branch.tiles:
                     if tile_recipe.crop is None:
-                        raise ValueError("corpus-v4 tile recipe must contain a crop")
+                        raise ValueError("Patch32 tile recipe must contain a crop")
                     crop: CropBox = tile_recipe.crop
                     cropped_union: BoolMask = branch_union[
                         crop.top : crop.bottom,
@@ -512,238 +489,6 @@ def _expand_tiled_views_serial(
         tuple(sorted(patch_rows, key=lambda row: row.sample_id)),
         tuple(sorted(naflex_rows, key=lambda row: row.sample_id)),
     )
-
-
-def _expand_legacy_views_serial(
-    images: tuple[CanonicalImage, ...],
-    prompts: tuple[PromptRecord, ...],
-    config: BuildConfig,
-) -> tuple[tuple[ViewRecord, ...], tuple[ViewRecord, ...]]:
-    """Expand one bounded image partition into route-specific view rows.
-
-    Args:
-        images (tuple[CanonicalImage, ...]): Canonical physical images.
-        prompts (tuple[PromptRecord, ...]): Shared base prompts.
-        config (BuildConfig): Frozen geometry settings.
-
-    Returns:
-        tuple[tuple[ViewRecord, ...], tuple[ViewRecord, ...]]: Patch32 and
-        NaFlex rows, each sorted by sample ID.
-
-    Raises:
-        KeyError: A prompt references a missing image.
-    """
-    prompts_by_image: dict[str, list[PromptRecord]] = {}
-    for prompt in prompts:
-        prompts_by_image.setdefault(prompt.physical_id, []).append(prompt)
-    patch_rows: list[ViewRecord] = []
-    naflex_rows: list[ViewRecord] = []
-    for image in sorted(images, key=lambda item: item.physical_id):
-        image_prompts: list[PromptRecord] = prompts_by_image.get(image.physical_id, [])
-        if not image_prompts:
-            continue
-        category_masks: dict[str, BoolMask]
-        source_valid: BoolMask
-        category_masks, source_valid = union_category_masks(
-            image.masks, image.height, image.width
-        )
-        requested_ids: set[str] = {
-            category_id
-            for prompt in image_prompts
-            for category_id in prompt.target_category_ids
-        }
-        requested_category_masks: dict[str, BoolMask] = {
-            category_id: mask
-            for category_id, mask in category_masks.items()
-            if category_id in requested_ids
-        }
-        global_recipe: ViewRecipe = patch32_global_recipe()
-        all_tile_recipes: tuple[ViewRecipe, ...] = patch32_tile_recipes(
-            image.height, image.width
-        )
-        common_height: int = all_tile_recipes[0].resize_height
-        common_width: int = all_tile_recipes[0].resize_width
-        tile_category_masks: dict[str, BoolMask] = {
-            category_id: resize_mask(mask, common_height, common_width)
-            for category_id, mask in requested_category_masks.items()
-        }
-        naflex: NaFlexRecipe = naflex_recipe(
-            image.height,
-            image.width,
-            selected_cap=config.naflex_patch_cap,
-            requested_cap=3_600,
-        )
-        # Nearest-neighbor resize and cropping commute exactly with Boolean
-        # union: every destination pixel samples one source pixel. Transform
-        # each category and the validity mask once per image/route, then form
-        # each prompt's one- or two-category union cheaply in destination space.
-        global_category_masks: dict[str, BoolMask] = {
-            category_id: resize_mask(mask, 256, 256)
-            for category_id, mask in requested_category_masks.items()
-        }
-        naflex_category_masks: dict[str, BoolMask] = {
-            category_id: resize_mask(
-                mask, naflex.view.resize_height, naflex.view.resize_width
-            )
-            for category_id, mask in requested_category_masks.items()
-        }
-        global_valid: BoolMask = resize_mask(source_valid, 256, 256)
-        tile_valid: BoolMask = resize_mask(source_valid, common_height, common_width)
-        naflex_valid: BoolMask = resize_mask(
-            source_valid, naflex.view.resize_height, naflex.view.resize_width
-        )
-        global_union_cache: dict[tuple[str, ...], BoolMask] = {}
-        tile_union_cache: dict[tuple[str, ...], BoolMask] = {}
-        naflex_union_cache: dict[tuple[str, ...], BoolMask] = {}
-        global_label_cache: dict[tuple[str, ...], RasterizedLabels] = {}
-        naflex_label_cache: dict[tuple[str, ...], RasterizedLabels] = {}
-        tile_label_cache: dict[tuple[tuple[str, ...], CropBox], RasterizedLabels] = {}
-        for prompt in image_prompts:
-            targets: tuple[str, ...] = prompt.target_category_ids
-            global_union: BoolMask | None = global_union_cache.get(targets)
-            if global_union is None:
-                global_union = requested_union(global_category_masks, targets, 256, 256)
-                global_union_cache[targets] = global_union
-            tile_union: BoolMask | None = tile_union_cache.get(targets)
-            if tile_union is None:
-                tile_union = requested_union(
-                    tile_category_masks, targets, common_height, common_width
-                )
-                tile_union_cache[targets] = tile_union
-            naflex_union: BoolMask | None = naflex_union_cache.get(targets)
-            if naflex_union is None:
-                naflex_union = requested_union(
-                    naflex_category_masks,
-                    targets,
-                    naflex.view.resize_height,
-                    naflex.view.resize_width,
-                )
-                naflex_union_cache[targets] = naflex_union
-            global_labels: RasterizedLabels | None = global_label_cache.get(targets)
-            if global_labels is None:
-                global_labels = _rasterize_labels(
-                    global_union,
-                    global_valid,
-                    global_recipe,
-                    config.label_threshold,
-                )
-                global_label_cache[targets] = global_labels
-            naflex_labels: RasterizedLabels | None = naflex_label_cache.get(targets)
-            if naflex_labels is None:
-                naflex_labels = _rasterize_labels(
-                    naflex_union,
-                    naflex_valid,
-                    naflex.view,
-                    config.label_threshold,
-                )
-                naflex_label_cache[targets] = naflex_labels
-            patch_rows.append(
-                _record_from_transformed(
-                    image,
-                    prompt,
-                    global_recipe,
-                    "patch32",
-                    "patch32_global",
-                    global_union,
-                    global_valid,
-                    config.label_threshold,
-                    rasterized=global_labels,
-                )
-            )
-            resized_targets: dict[str, BoolMask] = {
-                category_id: mask
-                for category_id, mask in tile_category_masks.items()
-                if category_id in prompt.target_category_ids
-            }
-            selected_tiles: tuple[ViewRecipe, ...] = select_patch32_tiles(
-                all_tile_recipes,
-                resized_targets,
-                prompt.target_category_ids,
-                prompt.target_present,
-                # Synonymous prompts must see identical visual geometry.  The
-                # legacy fallback is read-only compatibility for v1/v2 test
-                # records; v3 publication rejects an empty semantic ID.
-                prompt.semantic_example_id or prompt.base_example_id,
-                config.seed,
-                config.patch32_crop_limit,
-            )
-            for tile_recipe in selected_tiles:
-                if tile_recipe.crop is None:
-                    raise ValueError("Patch32 tile recipe must contain a crop")
-                crop: CropBox = tile_recipe.crop
-                cropped_union: BoolMask = tile_union[
-                    crop.top : crop.bottom, crop.left : crop.right
-                ]
-                cropped_valid: BoolMask = tile_valid[
-                    crop.top : crop.bottom, crop.left : crop.right
-                ]
-                tile_cache_key: tuple[tuple[str, ...], CropBox] = (targets, crop)
-                tile_labels: RasterizedLabels | None = tile_label_cache.get(
-                    tile_cache_key
-                )
-                if tile_labels is None:
-                    tile_labels = _rasterize_labels(
-                        cropped_union,
-                        cropped_valid,
-                        tile_recipe,
-                        config.label_threshold,
-                    )
-                    tile_label_cache[tile_cache_key] = tile_labels
-                patch_rows.append(
-                    _record_from_transformed(
-                        image,
-                        prompt,
-                        tile_recipe,
-                        "patch32",
-                        "patch32_tile",
-                        cropped_union,
-                        cropped_valid,
-                        config.label_threshold,
-                        rasterized=tile_labels,
-                    )
-                )
-            naflex_rows.append(
-                _record_from_transformed(
-                    image,
-                    prompt,
-                    naflex.view,
-                    "naflex",
-                    "naflex_whole",
-                    naflex_union,
-                    naflex_valid,
-                    config.label_threshold,
-                    naflex,
-                    rasterized=naflex_labels,
-                )
-            )
-    return (
-        tuple(sorted(patch_rows, key=lambda row: row.sample_id)),
-        tuple(sorted(naflex_rows, key=lambda row: row.sample_id)),
-    )
-
-
-def _expand_views_serial(
-    images: tuple[CanonicalImage, ...],
-    prompts: tuple[PromptRecord, ...],
-    config: BuildConfig,
-) -> tuple[tuple[ViewRecord, ...], tuple[ViewRecord, ...]]:
-    """Dispatch serial expansion without changing historical corpus geometry.
-
-    Args:
-        images (tuple[CanonicalImage, ...]): Canonical physical images.
-        prompts (tuple[PromptRecord, ...]): Shared base prompts.
-        config (BuildConfig): Frozen schema and geometry settings.
-
-    Returns:
-        tuple[tuple[ViewRecord, ...], tuple[ViewRecord, ...]]: Patch32 and
-            NaFlex rows sorted by sample ID.
-    """
-    if config.schema_version in {
-        CORPUS_SCHEMA_VERSION,
-        NATIVE_MULTISCALE_CORPUS_SCHEMA_VERSION,
-    }:
-        return _expand_tiled_views_serial(images, prompts, config)
-    return _expand_legacy_views_serial(images, prompts, config)
 
 
 def _expand_partition(
@@ -841,64 +586,4 @@ def expand_views(
     return (
         tuple(sorted(patch_rows, key=lambda row: row.sample_id)),
         tuple(sorted(naflex_rows, key=lambda row: row.sample_id)),
-    )
-
-
-def assign_training_repeats(
-    rows: tuple[ViewRecord, ...],
-    prompts: tuple[PromptRecord, ...],
-    high_resolution_target: float = 0.25,
-) -> tuple[ViewRecord, ...]:
-    """Repeat complete high-resolution bundles evenly toward the target share.
-
-    Validation rows are never repeated.  All sibling Patch32 views receive the
-    same count because repetition is assigned by ``base_example_id``.
-
-    Args:
-        rows (tuple[ViewRecord, ...]): One route's distinct view rows.
-        prompts (tuple[PromptRecord, ...]): Shared base prompts.
-        high_resolution_target (float): Desired effective high-resolution share.
-
-    Returns:
-        tuple[ViewRecord, ...]: Rows with explicit integer repeat counts.
-    """
-    if not rows:
-        return rows
-    if high_resolution_target <= 0.0 or high_resolution_target >= 1.0:
-        raise ValueError("high-resolution target must be strictly between zero and one")
-    prompt_map: dict[str, PromptRecord] = {
-        prompt.base_example_id: prompt for prompt in prompts
-    }
-    bundle_sizes: dict[str, int] = {}
-    for row in rows:
-        if row.split != Split.TRAIN:
-            continue
-        bundle_sizes[row.base_example_id] = bundle_sizes.get(row.base_example_id, 0) + 1
-    high_ids: list[str] = sorted(
-        base_id
-        for base_id in bundle_sizes
-        if prompt_map[base_id].source_aggregate == "high_resolution"
-    )
-    if not high_ids:
-        return rows
-    if not bundle_sizes:
-        return rows
-    total_views: int = sum(bundle_sizes.values())
-    high_views: int = sum(bundle_sizes[base_id] for base_id in high_ids)
-    repeat_counts: dict[str, int] = {base_id: 1 for base_id in bundle_sizes}
-    cursor: int = 0
-    while high_views / total_views < high_resolution_target:
-        base_id: str = high_ids[cursor % len(high_ids)]
-        repeat_counts[base_id] += 1
-        added: int = bundle_sizes[base_id]
-        high_views += added
-        total_views += added
-        cursor += 1
-    return tuple(
-        (
-            replace(row, repeat_count=repeat_counts[row.base_example_id])
-            if row.split == Split.TRAIN
-            else row
-        )
-        for row in rows
     )

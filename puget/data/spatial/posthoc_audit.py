@@ -1,4 +1,4 @@
-"""Digest-bound posthoc audits for an immutable M4.0 corpus.
+"""Digest-bound posthoc audits for an immutable spatial corpus.
 
 The canonical corpus is already an input to M4.1, so missing reporting must be
 added beside it rather than by rewriting its manifest.  This module verifies
@@ -44,11 +44,6 @@ SIGNOFF_SCHEMA_VERSION: str = "m4.0-posthoc-signoff-v2"
 MASK_SOURCE_SNAPSHOT_SCHEMA_VERSION: str = "m4.0-mask-source-snapshot-v1"
 MASK_SOURCE_SNAPSHOT_PATH: str = "mask_source_snapshot.json"
 
-# Exact disclosure required because the already-published v1 corpus cannot be
-# retroactively bound to native BDD100K/Cityscapes mask bytes.
-LEGACY_MASK_DIGEST_DISCLOSURE: str = (
-    "legacy_m4.0_corpus_has_no_historical_native_mask_byte_digests"
-)
 CURRENT_MASK_BINDING_DISCLOSURE: str = (
     "current_native_mask_bytes_and_reference_semantics_are_snapshot_bound"
 )
@@ -61,23 +56,6 @@ RGB_BINDING_DISCLOSURE: str = (
 
 # Required visual cases.  One selected sample may satisfy several cases.
 REQUIRED_OVERLAY_CASES: tuple[str, ...] = (
-    "source_coco",
-    "source_lvis",
-    "source_bdd100k",
-    "source_cityscapes",
-    "patch32_global",
-    "patch32_tile",
-    "naflex_smallest",
-    "naflex_native_mid",
-    "naflex_near_cap",
-    "target_positive",
-    "target_negative",
-    "target_two_category",
-)
-
-# Corpus v4 replaces the two historical Patch32 view kinds with two complete
-# aligned tile canvases; every other visual-audit requirement is unchanged.
-V4_REQUIRED_OVERLAY_CASES: tuple[str, ...] = (
     "source_coco",
     "source_lvis",
     "source_bdd100k",
@@ -98,45 +76,15 @@ OverlayCase: TypeAlias = tuple[str, str, tuple[object, ...], str]
 def _patch_overlay_policy(
     view_kinds: set[str],
 ) -> tuple[tuple[str, ...], tuple[OverlayCase, ...]]:
-    """Choose schema-appropriate Patch32 overlay cases.
-
-    A valid v4 corpus always has a ceil branch, while its floor branch is
-    optional under the original-square/aligned skip and exact-dedup rules.
-
-    Args:
-        view_kinds (set[str]): Distinct published Patch32 view kinds.
-
-    Returns:
-        tuple[tuple[str, ...], tuple[OverlayCase, ...]]: Required coverage tags
-            and their deterministic selection queries.
-
-    Raises:
-        ValueError: V4 and historical view kinds are mixed or a v4 floor branch
-            appears without its mandatory ceil branch.
-    """
-    v4_kinds: frozenset[str] = frozenset(
-        {"patch32_ceil_tile", "patch32_floor_crop_tile"}
+    """Require overlays for the ceil branch and any published floor branch."""
+    selected_kinds = ("patch32_ceil_tile", "patch32_floor_crop_tile")
+    if selected_kinds[0] not in view_kinds or view_kinds.difference(selected_kinds):
+        raise ValueError("invalid Patch32 overlay view kinds")
+    selected_kinds = tuple(kind for kind in selected_kinds if kind in view_kinds)
+    required_cases = tuple(
+        case for case in REQUIRED_OVERLAY_CASES
+        if case != "patch32_floor_crop_tile" or case in view_kinds
     )
-    historical_kinds: frozenset[str] = frozenset({"patch32_global", "patch32_tile"})
-    if view_kinds & v4_kinds:
-        if "patch32_ceil_tile" not in view_kinds:
-            raise ValueError("corpus v4 lacks its mandatory Patch32 ceil branch")
-        if view_kinds & historical_kinds:
-            raise ValueError("corpus mixes historical and v4 Patch32 view kinds")
-        selected_kinds: tuple[str, ...] = (
-            ("patch32_ceil_tile", "patch32_floor_crop_tile")
-            if "patch32_floor_crop_tile" in view_kinds
-            else ("patch32_ceil_tile",)
-        )
-        required_cases: tuple[str, ...] = tuple(
-            case
-            for case in V4_REQUIRED_OVERLAY_CASES
-            if case != "patch32_floor_crop_tile"
-            or "patch32_floor_crop_tile" in view_kinds
-        )
-    else:
-        selected_kinds = ("patch32_global", "patch32_tile")
-        required_cases = REQUIRED_OVERLAY_CASES
     patch_cases: tuple[OverlayCase, ...] = tuple(
         (
             kind,
@@ -525,7 +473,7 @@ def build_audit_tables(connection: duckdb.DuckDBPyConnection) -> AuditTables:
                    AS effective_all_negative_fraction
         FROM views AS v
         JOIN prompts AS p USING (base_example_id)
-        WHERE v.route = 'patch32' AND v.view_kind <> 'patch32_global'
+        WHERE v.route = 'patch32'
         GROUP BY ALL
         ORDER BY ALL
         """,
@@ -1424,7 +1372,6 @@ def _verify_mask_snapshot(
     if not isinstance(raw_reconstruction, dict) or set(raw_reconstruction) != {
         "mask_snapshot_path",
         "mask_snapshot_sha256",
-        "legacy_mask_digest_disclosure",
         "current_mask_binding",
         "stored_token_label_binding",
         "decoded_rgb_binding",
@@ -1434,7 +1381,6 @@ def _verify_mask_snapshot(
     expected_reconstruction: dict[str, object] = {
         "mask_snapshot_path": MASK_SOURCE_SNAPSHOT_PATH,
         "mask_snapshot_sha256": file_sha256(audit_dir / MASK_SOURCE_SNAPSHOT_PATH),
-        "legacy_mask_digest_disclosure": LEGACY_MASK_DIGEST_DISCLOSURE,
         "current_mask_binding": CURRENT_MASK_BINDING_DISCLOSURE,
         "stored_token_label_binding": TOKEN_LABEL_BINDING_DISCLOSURE,
         "decoded_rgb_binding": RGB_BINDING_DISCLOSURE,
@@ -1759,7 +1705,7 @@ def publish_posthoc_audit(
     audit_manifest: dict[str, object] = {
         "schema_version": POSTHOC_SCHEMA_VERSION,
         "corpus_manifest_sha256": corpus_digest,
-        "corpus_schema_version": manifest.get("schema_version"),
+        "corpus_format": manifest.get("format"),
         "portability": {
             "status": (
                 "legacy_absolute_paths_present" if absolute_fields else "portable"
@@ -1771,7 +1717,6 @@ def publish_posthoc_audit(
         "source_reconstruction": {
             "mask_snapshot_path": MASK_SOURCE_SNAPSHOT_PATH,
             "mask_snapshot_sha256": file_sha256(mask_snapshot_path),
-            "legacy_mask_digest_disclosure": LEGACY_MASK_DIGEST_DISCLOSURE,
             "current_mask_binding": CURRENT_MASK_BINDING_DISCLOSURE,
             "stored_token_label_binding": TOKEN_LABEL_BINDING_DISCLOSURE,
             "decoded_rgb_binding": RGB_BINDING_DISCLOSURE,
@@ -1820,7 +1765,7 @@ def verify_posthoc_audit(
     if set(manifest) != {
         "schema_version",
         "corpus_manifest_sha256",
-        "corpus_schema_version",
+        "corpus_format",
         "portability",
         "source_reconstruction",
         "overlay_coverage",
@@ -1831,8 +1776,8 @@ def verify_posthoc_audit(
         raise ValueError("unknown M4.0 posthoc audit schema")
     expected_corpus_digest: str = file_sha256(corpus_dir / "manifest.json")
     if manifest.get("corpus_manifest_sha256") != expected_corpus_digest:
-        raise ValueError("posthoc audit belongs to a different M4.0 corpus")
-    if manifest.get("corpus_schema_version") != corpus_manifest.get("schema_version"):
+        raise ValueError("posthoc audit belongs to a different spatial corpus")
+    if manifest.get("corpus_format") != corpus_manifest.get("format"):
         raise ValueError("posthoc audit corpus schema differs from canonical corpus")
     file_entries: dict[str, dict[str, object]] = _verify_file_inventory(
         audit_dir, manifest.get("files")

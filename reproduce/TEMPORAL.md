@@ -107,7 +107,7 @@ TEMPORAL_WEIGHT=$(pos_weight "$WORK/temporal-raw-train/batches.json" target_fram
 torchrun --nproc-per-node=8 -m puget.training.train --stage 2 \\
   --temporal-input towers --batches "$WORK/temporal-towers-train" \\
   --initial "$WORK/spatial" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
-  --gradient-accumulation 6 --output "$WORK/temporal-run"
+  --output "$WORK/temporal-run"
 python -m reproduce.validate --stage 2 --run "$WORK/temporal-run" \\
   --temporal-input towers --batches "$WORK/temporal-towers-validation" \\
   --initial "$WORK/spatial" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\

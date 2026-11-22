@@ -24,6 +24,15 @@ Validation records the checkpoint digest, and the best-checkpoint export
 checks that digest before writing weights. Exact metric ties go to the
 earliest epoch. Export writes local Puget weights.
 
-The cleaned trainer uses one prepared batch per rank. Maintain effective
-batch 48 for temporal and preference runs. A 24-GPU job uses two accumulation
-steps. Use distinct paths for generated data, training outputs, and exports.
+Each stage uses the paper's training defaults. The commands use eight GPUs and
+one prepared batch per rank, with 32 accumulation steps for spatial training and
+six for temporal and preference training. To change settings, pass
+`--config /path/to/training.json` to the training command. For example, on
+24 GPUs, `{"gradient_accumulation": 2}` keeps the effective batch at 48 for
+temporal or preference training. The JSON overrides only the fields it lists.
+In stage 2, `learning_rate` sets the temporal learning rate by default. In
+stage 3, set `learning_rate` for the spatial path and
+`temporal_learning_rate` for the temporal path.
+See [TrainingConfig](../puget/training/train.py) for the supported fields and
+stage defaults. Use distinct paths for generated data, training outputs, and
+exports.
