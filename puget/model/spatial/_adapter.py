@@ -162,7 +162,7 @@ class NaFlexSpatialAdapter(nn.Module):
             batch_size * frame_count, 2
         )
         flat_hidden: torch.Tensor  # (B*F,P,H)
-        if self.assume_no_patch_padding:
+        if self.assume_no_patch_padding or batch.all_patches_valid:
             encoded: VisionFeatures = self.vision_encoder(
                 NaFlexVisionInputs(packed, flat_mask, flat_shapes)
             )
@@ -282,11 +282,14 @@ class NaFlexSpatialAdapter(nn.Module):
         patches: torch.Tensor,
         queries: torch.Tensor,
         patch_mask: torch.Tensor,
+        *,
+        all_patches_valid: bool | None,
     ) -> torch.Tensor:
         """Run an untapped layer using the original spatial scorer's kernel layout."""
         block = self.head.patch_blocks[index]
         return torch.stack([
-            block(row, query.unsqueeze(0).expand(row.shape[0], -1, -1), mask)
+            block(row, query.unsqueeze(0).expand(row.shape[0], -1, -1), mask,
+                  all_patches_valid=all_patches_valid)
             for row, query, mask in zip(patches, queries, patch_mask, strict=True)
         ])
 

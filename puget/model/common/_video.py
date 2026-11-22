@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -22,6 +22,8 @@ class TemporalPrunerBatch:
             ``(B,F,2)`` required by the production NaFlex adapter.
         text_attention_mask (torch.Tensor | None): Optional token mask matching
             ``text_inputs`` required by the production text adapter.
+        all_patches_valid (bool | None): CPU-checked padding status for the
+            unmodified mask. Leave unset when constructing a batch directly.
     """
 
     vision_inputs: torch.Tensor
@@ -30,6 +32,24 @@ class TemporalPrunerBatch:
     frame_timestamps: torch.Tensor
     spatial_shapes: torch.Tensor | None = None
     text_attention_mask: torch.Tensor | None = None
+    all_patches_valid: bool | None = None
+
+    def to(self, device: torch.device | str, *, non_blocking: bool = False) -> TemporalPrunerBatch:
+        """Move tensors and check for padding on CPU before transferring."""
+        batch = self
+        if self.patch_mask.device.type == "cpu":
+            batch = self.check_patch_mask()
+        return replace(
+            batch,
+            **{name: tensor.to(device, non_blocking=non_blocking)
+               for name, tensor in vars(batch).items() if isinstance(tensor, torch.Tensor)},
+        )
+
+    def check_patch_mask(self) -> TemporalPrunerBatch:
+        """Record whether the patch mask is entirely real."""
+        if self.all_patches_valid is not None:
+            return self
+        return replace(self, all_patches_valid=bool(self.patch_mask.all()))
 
 
 @dataclass(frozen=True)

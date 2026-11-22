@@ -8,6 +8,8 @@ from pathlib import Path
 
 import torch
 
+from puget.model import TemporalPrunerBatch as CurrentBatch
+
 from .load import load_pruner
 
 
@@ -105,8 +107,9 @@ def check_scores(name, converted, expr, original_state, device="cpu"):
     errors = {"spatial": 0., "temporal": 0., "joint": 0.}
     with torch.inference_mode(), torch.autocast(torch.device(device).type, dtype=torch.bfloat16):
         for batch, (spatial, temporal, joint, mask) in zip(cases, outputs, strict=True):
-            frames = current.frame_logits(batch)
-            out = current(batch)
+            current_batch = CurrentBatch(**vars(batch)).to(device)
+            frames = current.frame_logits(current_batch)
+            out = current(current_batch)
             assert_bit_equal(out.patch_mask, mask, label="patch mask")
             assert_bit_equal(out.valid_cube_mask, mask.any(dim=-1), label="cube mask")
             values = [("spatial", frames.spatial_logits[0], spatial),

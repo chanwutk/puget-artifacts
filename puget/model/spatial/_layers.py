@@ -30,8 +30,6 @@ class PatchBlock(nn.Module):
         patch_self_attention (nn.MultiheadAttention): Global PSA.
         patch_ffn_layernorm (nn.LayerNorm): Patch FFN pre-norm.
         patch_ffn (FeedForward): Terminal patch feed-forward branch.
-        assume_no_patch_padding (bool): CPU-authenticated all-real patch flag;
-            skips GPU scalar reads when selecting unmasked attention.
     """
 
     def __init__(self, dimensions: _Dimensions) -> None:
@@ -60,13 +58,14 @@ class PatchBlock(nn.Module):
         self.patch_ffn_layernorm: nn.LayerNorm = nn.LayerNorm(dimensions.hidden_size)
         self.patch_ffn: FeedForward = FeedForward(dimensions)
         self.patch_ffn_output_dropout: nn.Dropout = nn.Dropout(_DROPOUT)
-        self.assume_no_patch_padding: bool = False
 
     def forward(
         self,
         patch: torch.Tensor,
         query: torch.Tensor,
         patch_mask: torch.Tensor,
+        *,
+        all_patches_valid: bool | None = None,
     ) -> torch.Tensor:
         """Run the exact patch-path residual equations.
 
@@ -90,7 +89,9 @@ class PatchBlock(nn.Module):
 
         psa_input: torch.Tensor = self.psa_layernorm(patch)  # (B, P, H)
         psa_output: torch.Tensor
-        if self.assume_no_patch_padding or bool(patch_mask.all().item()):
+        if all_patches_valid is None:
+            all_patches_valid = bool(patch_mask.all())
+        if all_patches_valid:
             psa_output = self_attention(
                 self.patch_self_attention, psa_input
             )
@@ -339,7 +340,8 @@ class PrunerHead(nn.Module):
             )
 
         refined: torch.Tensor = _zero_padding(original, patch_mask)  # (B_image, P, H)
+        all_patches_valid = bool(patch_mask.all())
         for layer_index, block in enumerate(self.patch_blocks):
             layer_query: torch.Tensor = query[:, layer_index]  # (B_image, K, H)
-            refined = block(refined, layer_query, patch_mask)  # (B_image, P, H)
+            refined = block(refined, layer_query, patch_mask, all_patches_valid=all_patches_valid)  # (B_image, P, H)
         return self.score_head(original, refined, patch_mask)

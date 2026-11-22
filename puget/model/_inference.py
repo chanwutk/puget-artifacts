@@ -43,14 +43,17 @@ class PugetPruner(nn.Module):
     @torch.no_grad()
     def frame_logits(self, batch: TemporalPrunerBatch) -> FrameRelevanceOutput:
         """Score spatial patches and, when enabled, temporal frames."""
+        if batch.patch_mask.shape[1] < 2 or batch.patch_mask.shape[1] % 2:
+            raise ValueError("Puget requires complete pairs of sampled frames")
+        batch = batch.check_patch_mask()
+        if self.source.temporal_head is None:
+            return FrameRelevanceOutput(self.source.spatial_only_logits(batch), None)
+        if not batch.all_patches_valid:
+            raise ValueError("Temporal scoring requires unpadded frame and patch inputs")
         encoding, summaries, text = self.source._spatial_features_with_summaries(batch)
         spatial = self.source.spatial_head(encoding.original_patches, encoding.refined_patches)
-        temporal = None
-        if self.source.temporal_head is not None:
-            timing = frame_timing(batch)
-            states = self.source._temporal_from_summaries(timing, summaries, text)
-            temporal = self.source.temporal_head(states)
-        return FrameRelevanceOutput(spatial, temporal)
+        states = self.source._temporal_from_summaries(frame_timing(batch), summaries, text)
+        return FrameRelevanceOutput(spatial, self.source.temporal_head(states))
 
     @torch.no_grad()
     def forward(self, batch: TemporalPrunerBatch) -> JointPrunerOutput:
@@ -62,10 +65,6 @@ class PugetPruner(nn.Module):
         Returns:
             JointPrunerOutput: Product cube logits and unchanged validity masks.
         """
-        if batch.patch_mask.shape[1] < 2 or batch.patch_mask.shape[1] % 2:
-            raise ValueError("Puget requires complete pairs of sampled frames")
-        if self.source.adapter.assume_no_patch_padding and not bool(batch.patch_mask.all()):
-            raise ValueError("This checkpoint requires unpadded frame and patch inputs")
         frames: FrameRelevanceOutput = self.frame_logits(batch)
         spatial: torch.Tensor  # (B,C,P)
         patch_mask: torch.Tensor  # (B,C,P)

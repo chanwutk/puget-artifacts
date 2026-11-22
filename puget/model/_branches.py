@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import cast
 
 import torch
@@ -22,6 +23,9 @@ from .common._video import (
 
 from .temporal._pooling import MeanFrameSummary
 from .temporal._position import LearnedNormalizedPosition1D
+
+
+_SPATIAL_FRAME_CHUNK_SIZE = 512
 
 
 class PugetBranches(nn.Module):
@@ -63,8 +67,6 @@ class PugetBranches(nn.Module):
         self.text_tail: nn.Module = text_tail.requires_grad_(False)
         self.spatial_head: SpatialScoreHead = spatial_head.requires_grad_(False)
         self.depth: int = depth
-        self.hidden_size: int = hidden_size
-        self.num_heads: int = num_heads
         self.summary_poolers = nn.ModuleList()
         if temporal_prompt is None:
             self.temporal_prompt = None
@@ -122,6 +124,31 @@ class PugetBranches(nn.Module):
         self.spatial_head.eval()
         return self
 
+    def spatial_only_logits(self, batch: TemporalPrunerBatch) -> torch.Tensor:
+        """Reuse prompt queries and score at most 512 frames per vision chunk."""
+        text = self.adapter.encode_text(batch)
+        queries = self.adapter.spatial_query_embeddings(batch.patch_mask.shape[0])
+        query_states = self.adapter.prompt_forward(text, queries)
+        chunks = []
+        for start in range(0, batch.patch_mask.shape[1], _SPATIAL_FRAME_CHUNK_SIZE):
+            frames = slice(start, start + _SPATIAL_FRAME_CHUNK_SIZE)
+            chunk = replace(
+                batch,
+                vision_inputs=batch.vision_inputs[:, frames],
+                patch_mask=batch.patch_mask[:, frames],
+                frame_timestamps=batch.frame_timestamps[:, frames],
+                spatial_shapes=cast(torch.Tensor, batch.spatial_shapes)[:, frames],
+            )
+            encoding = self.adapter.encode_vision(chunk)
+            patches = encoding.refined_patches
+            for index, query in enumerate(query_states):
+                patches = self.adapter.spatial_layer(
+                    index, patches, query, chunk.patch_mask,
+                    all_patches_valid=True if chunk.all_patches_valid else None,
+                )
+            chunks.append(self.spatial_head(encoding.original_patches, patches))
+        return chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=1)
+
     def _spatial_features_with_summaries(
         self, batch: TemporalPrunerBatch, *, finish_spatial: bool = True
     ) -> tuple[SpatialEncoding, tuple[torch.Tensor, ...], EncodedText]:
@@ -163,11 +190,6 @@ class PugetBranches(nn.Module):
                 text, queries
             )
             patches: torch.Tensor = encoding.refined_patches  # (B,F,P,H)
-        if not self.summary_poolers:
-            with torch.no_grad():
-                for index, query in enumerate(spatial_queries):
-                    patches = self.adapter.spatial_layer(index, patches, query, batch.patch_mask)
-            return SpatialEncoding(encoding.original_patches, patches), (), text
         summaries: list[torch.Tensor] = []
         for layer_index in range(self.depth):
             with torch.no_grad():

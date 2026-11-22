@@ -1,8 +1,9 @@
 """The paper's optional FlashAttention execution policy."""
 
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
+import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from .model import FrameRelevanceOutput, PugetPruner, TemporalPrunerBatch
@@ -26,5 +27,6 @@ class FlashAttentionPruner(PugetPruner):
     """Apply the runtime policy around the shared model's scoring method."""
 
     def frame_logits(self, batch: TemporalPrunerBatch) -> FrameRelevanceOutput:
-        with flash_attention():
+        autocast = torch.autocast("cuda", dtype=torch.bfloat16) if batch.vision_inputs.is_cuda else nullcontext()
+        with torch.inference_mode(), flash_attention(), autocast:
             return super().frame_logits(batch)
