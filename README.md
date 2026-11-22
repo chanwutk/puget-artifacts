@@ -32,8 +32,7 @@ pruner, tokenizer = load_pruner("temporal-pft", device="cuda")
 
 For callers with authorized local copies, pass `local_dir=Path(...)`. The
 loader defaults to the pinned converted Hub snapshots and verifies each
-checkpoint digest before loading the active tensors. The original snapshots
-also load through the compatibility path. Public SigLIP2 towers and tokenizer load at the pinned tower
+checkpoint digest before loading the active tensors. The loader also accepts the original snapshots of the three paper checkpoints. Public SigLIP2 towers and tokenizer load at the pinned tower
 revisions. `PugetPruner` accepts a `TemporalPrunerBatch` of NaFlex input
 patches, masks, native grid shapes, chunked question tokens, and decoded frame
 timestamps. It returns raw scores and validity masks on the two-frame cube grid.

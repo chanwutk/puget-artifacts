@@ -11,6 +11,7 @@ from .temporal._layers import TemporalBlock
 from .temporal._heads import TemporalRelevanceHead
 from .spatial._adapter import M41PatchScoreHead, M41SpatialPrunerAdapter
 from .temporal._prompt import M41TemporalPromptEncoder
+from .common._design import RELEASED_DESIGN
 from .common._video import (
     _compact_text,
     _TemporalPrunerBase,
@@ -35,10 +36,6 @@ class PugetBranches(nn.Module):
         temporal_prompt: M41TemporalPromptEncoder | None,
         spatial_head: M41PatchScoreHead,
         text_tail: nn.Module,
-        hidden_size: int = 768,
-        depth: int = 8,
-        temporal_query_count: int = 16,
-        num_heads: int = 12,
     ) -> None:
         """Take ownership of inherited modules and an independent prompt copy.
 
@@ -47,16 +44,12 @@ class PugetBranches(nn.Module):
             temporal_prompt (M41TemporalPromptEncoder): Independently copied prompt.
             spatial_head (M41PatchScoreHead): Loaded original score MLP.
             text_tail (nn.Module): Loaded inherited text suffix.
-            hidden_size (int): Spatial and temporal width; defaults to 768.
-            depth (int): Aligned layer count; defaults to eight.
-            temporal_query_count (int): Temporal query count; defaults to 16.
-            num_heads (int): Temporal attention heads; defaults to 12.
 
         Returns:
             None.
 
         Raises:
-            ValueError: A dimension is invalid or prompt parameters alias spatial.
+            ValueError: The temporal prompt aliases the spatial path.
 
         Requirements:
             All inherited weights are loaded before construction. The temporal
@@ -65,8 +58,9 @@ class PugetBranches(nn.Module):
             Device placement belongs to the caller, never the forward path.
         """
         super().__init__()
-        if min(hidden_size, depth, temporal_query_count) <= 0:
-            raise ValueError("model dimensions must be positive")
+        hidden_size = RELEASED_DESIGN.hidden_size
+        depth = RELEASED_DESIGN.qformer_depth
+        num_heads = RELEASED_DESIGN.num_heads
         self.adapter: SpatialPrunerAdapter = adapter.requires_grad_(False)
         self.text_tail: nn.Module = text_tail.requires_grad_(False)
         self.spatial_head: M41PatchScoreHead = spatial_head.requires_grad_(False)
@@ -103,7 +97,7 @@ class PugetBranches(nn.Module):
             MeanFrameSummary() for _ in range(depth)
         )
         self.temporal_queries: nn.Parameter = nn.Parameter(  # (K_t,H)
-            torch.empty(temporal_query_count, hidden_size)
+            torch.empty(RELEASED_DESIGN.num_queries, hidden_size)
         )
         nn.init.normal_(self.temporal_queries, mean=0.0, std=0.02)
         self.position: LearnedNormalizedPosition1D = LearnedNormalizedPosition1D(

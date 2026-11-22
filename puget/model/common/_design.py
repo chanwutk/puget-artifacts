@@ -49,25 +49,6 @@ class ModelDesign:
         return asdict(self)
 
 
-DESIGNS: dict[str, ModelDesign] = {
-    "text_so400m": ModelDesign(
-        "text_so400m", BASE_MODEL_ID, SO400M_MODEL_ID, 768, 1152, 768
-    ),
-}
-
-
-def get_design(name: str) -> ModelDesign:
-    """Resolve an explicit cell name without silently choosing a default.
-
-    Args:
-        name (str): The released model name.
-
-    Returns:
-        ModelDesign: Immutable architecture description.
-
-    Raises:
-        ValueError: The name does not identify the released design.
-    """
-    if name not in DESIGNS:
-        raise ValueError(f"unknown M4.9 model design: {name!r}")
-    return DESIGNS[name]
+RELEASED_DESIGN = ModelDesign(
+    "text_so400m", BASE_MODEL_ID, SO400M_MODEL_ID, 768, 1152, 768
+)

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, cast
 import torch
 
 from .model.towers._backbones import NaFlexVisionEncoder, Siglip2TextEncoder
-from .model.common._design import BASE_MODEL_ID, BASE_REVISION, SO400M_REVISION, ModelDesign, get_design
+from .model.common._design import BASE_MODEL_ID, BASE_REVISION, SO400M_REVISION, RELEASED_DESIGN
 from .model.spatial._model import M49Pruner
 
 if TYPE_CHECKING:
@@ -36,7 +36,6 @@ def _revision(model_id: str, base_revision: str, so400m_revision: str) -> str:
 
 
 def load_model(
-    design_name: str,
     *,
     so400m_revision: str = SO400M_REVISION,
     base_revision: str = BASE_REVISION,
@@ -44,7 +43,6 @@ def load_model(
     """Load only the requested tower sources and verify their architecture.
 
     Args:
-        design_name (str): Fixed M4.9 model cell.
         so400m_revision (str): Resolved immutable SO400M commit.
         base_revision (str): Immutable M4.1 base source commit.
 
@@ -57,7 +55,7 @@ def load_model(
     from transformers import Siglip2TextModel, Siglip2VisionModel
     from transformers.masking_utils import create_bidirectional_mask
 
-    design: ModelDesign = get_design(design_name)
+    design = RELEASED_DESIGN
     # HF towers are loaded individually because the text-only arm mixes sources.
     # https://huggingface.co/docs/transformers/model_doc/siglip2
     vision: Siglip2VisionModel = Siglip2VisionModel.from_pretrained(
@@ -75,8 +73,7 @@ def load_model(
         or text.config.hidden_size != design.text_width
     ):
         raise ValueError("pretrained tower widths differ from the M4.9 design")
-    expected_text_layers: int = 12 if design.text_model_id == BASE_MODEL_ID else 27
-    if text.config.num_hidden_layers != expected_text_layers:
+    if text.config.num_hidden_layers != 27:
         raise ValueError("pretrained text depth differs from the M4.9 design")
 
     def mask_builder(hidden: torch.Tensor, valid: torch.Tensor) -> torch.Tensor | None:
@@ -97,16 +94,14 @@ def load_model(
         )
 
     return M49Pruner(
-        design,
         vision_encoder=NaFlexVisionEncoder(
-            vision, design.vision_depth, mask_builder=mask_builder
+            vision, mask_builder=mask_builder
         ),
         text_encoder=Siglip2TextEncoder(text),
     )
 
 
 def load_tokenizer(
-    design_name: str,
     *,
     so400m_revision: str = SO400M_REVISION,
     base_revision: str = BASE_REVISION,
@@ -123,7 +118,7 @@ def load_tokenizer(
     """
     from transformers import AutoTokenizer
 
-    design: ModelDesign = get_design(design_name)
+    design = RELEASED_DESIGN
     # Use full untruncated tokenization; M4.1's chunk helper owns EOS/padding.
     # https://huggingface.co/docs/transformers/main_classes/tokenizer
     return AutoTokenizer.from_pretrained(

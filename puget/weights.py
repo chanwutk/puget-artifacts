@@ -86,7 +86,6 @@ def build_source(spatial, *, use_temporal: bool = True):
         adapter=adapter,
         temporal_prompt=M41TemporalPromptEncoder(adapter.head) if use_temporal else None,
         spatial_head=M41PatchScoreHead(spatial.head.score_head), text_tail=tail,
-        hidden_size=adapter.hidden_size, depth=adapter.depth,
     )
 
 
@@ -102,7 +101,7 @@ def load_spatial(directory: Path):
     """Restore the published M4.9 Stage 1 head onto the pinned public towers."""
     clean = directory / "cleaned"
     if (clean / "config.json").is_file():
-        model = load_model("text_so400m")
+        model = load_model()
         _restore_spatial_head(model, read_transferred("spatial", clean))
         return model
     config = json.loads((directory / "config.json").read_text())
@@ -111,7 +110,7 @@ def load_spatial(directory: Path):
     if (config["vision_revision"], config["text_revision"]) != (BASE_REVISION, SO400M_REVISION):
         raise ValueError("The spatial tower revisions differ from the paper")
     policy = verified_file(directory / "policy.pt", config["policy_sha256"])
-    model = load_model("text_so400m")
+    model = load_model()
     _restore_spatial_head(model, torch.load(policy, map_location="cpu", weights_only=True))
     return model
 
@@ -161,7 +160,7 @@ def load_temporal_source(name: str, directory: Path) -> PugetBranches:
     else:
         path = verified_file(directory / "model.safetensors", DEPLOYMENT_SHA256[name])
         state = active_temporal_tensors(path, "model.")
-    model = build_source(load_model("text_so400m"))
+    model = build_source(load_model())
     load_temporal_overlay(model, state)
     return model
 
@@ -176,4 +175,4 @@ def load_pruner(name: str, *, revision: str | None = None, local_dir: Path | Non
     else:
         source = load_temporal_source(name, directory)
     model = FlashAttentionPruner(source).to(device).requires_grad_(False).eval()
-    return model, load_tokenizer("text_so400m")
+    return model, load_tokenizer()

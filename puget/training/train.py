@@ -12,7 +12,6 @@ from transformers import Trainer, TrainingArguments, set_seed
 
 from puget.model._preference import SpatialTemporalPruner
 from puget.model.common._types import TextFeatures, VisionFeatures
-from puget.model.common._design import get_design
 from puget.model.spatial._model import build_head
 from puget.model.temporal._only import TemporalOnlyPruner
 from puget.runtime import flash_attention
@@ -57,7 +56,7 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
     if stage == 1:
         if spatial_weight is None:
             raise ValueError("Stage 1 requires the spatial positive weight")
-        head = HeadStage(build_head(get_design("text_so400m")))
+        head = HeadStage(build_head())
         module = _SpatialBatchModule(head, pos_weight=spatial_weight)
         excluded = _no_decay_parameter_ids(head)
         decay, no_decay = [], []

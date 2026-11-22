@@ -30,11 +30,8 @@ puget/data/temporal_labels/output_parsing.py	exprs/M6.2_temporal_relevance_data/
 puget/model/_preference.py	exprs/M6.13/model.py
 puget/model/towers/_backbones.py	stove/pruner/_backbones.py
 puget/model/spatial/_layers.py	stove/pruner/_blocks.py
-puget/checkpoint_compat/_export.py	stove/pruner/_export.py
 puget/runtime.py	stove/pruner/_flash.py
 puget/model/common/_attention.py	stove/pruner/_flash.py
-puget/checkpoint_compat/_m41_overlay.py	stove/pruner/_m41_overlay.py
-puget/checkpoint_compat/_m49_overlay.py	stove/pruner/_m49_overlay.py
 puget/model/spatial/_core.py	stove/pruner/_model.py
 puget/model/utils/_preprocess.py	stove/pruner/_preprocess.py
 puget/model/common/_types.py	stove/pruner/_types.py

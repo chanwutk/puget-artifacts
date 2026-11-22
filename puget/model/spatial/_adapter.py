@@ -10,7 +10,7 @@ from torch import nn
 
 from ..towers._backbones import Siglip2TextEncoder, Siglip2TextPrefix, Siglip2TextTail
 from ._layers import PatchBlock, PrunerHead, ScoreHead
-from ..common._types import NaFlexVisionInputs, PrunerConfig, TextFeatures, VisionFeatures
+from ..common._types import NaFlexVisionInputs, TextFeatures, VisionFeatures
 from ..common._attention import (
     cross_attention,
     self_attention,
@@ -114,20 +114,8 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         Returns:
             None.
 
-        Raises:
-            ValueError: If the source architecture differs from M6.3's pin.
         """
         super().__init__()
-        config: PrunerConfig = source.config
-        if (
-            config.backbone != "naflex"
-            or config.vision_depth != 8
-            or config.num_queries != 16
-            or config.qformer_depth != 8
-            or not config.use_psa
-            or config.vision_position_mode != "pretrained"
-        ):
-            raise ValueError("source is not the frozen M4.1 native-NaFlex model")
         # Candidates must not alias the source model: moving or training a
         # candidate must never mutate the authenticated M4.1 reference.
         self.vision_encoder: nn.Module = copy.deepcopy(source.vision_encoder)

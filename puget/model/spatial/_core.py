@@ -8,14 +8,13 @@ from typing import cast
 import torch
 from torch import nn
 
-from ..towers._backbones import load_pretrained_backbones, Siglip2TextEncoder
+from ..towers._backbones import Siglip2TextEncoder
 from ._layers import PrunerHead
 from ..common._types import (
-    PrunerConfig,
+    NaFlexVisionInputs,
     QueryStates,
     TextFeatures,
     VisionFeatures,
-    VisionInputs,
 )
 
 
@@ -82,86 +81,18 @@ class Pruner(nn.Module):
     attach only the modules active in a given stage.
 
     Attributes:
-        config (PrunerConfig): Immutable architecture description.
         vision_encoder (nn.Module): Matching truncated SigLIP2 vision adapter.
         text_encoder (nn.Module): Matching complete SigLIP2 text adapter.
         head (PrunerHead): Scratch-initialized query/patch/scoring structure.
     """
 
     def __init__(
-        self,
-        config: PrunerConfig,
-        *,
-        vision_encoder: nn.Module,
-        text_encoder: nn.Module,
-        head: PrunerHead | None = None,
+        self, *, vision_encoder: nn.Module, text_encoder: nn.Module, head: PrunerHead,
     ) -> None:
-        """Compose supplied pretrained towers with a clean trainable head.
-
-        Args:
-            config (PrunerConfig): Validated architecture choices.
-            vision_encoder (nn.Module): Adapter returning ``VisionFeatures``.
-            text_encoder (nn.Module): Adapter returning text hidden tensors.
-            head (PrunerHead | None): Optional prebuilt head for controlled
-                initialization, checkpoint restore, or small synthetic tests.
-
-        Returns:
-            None.
-        """
         super().__init__()
-        self.config: PrunerConfig = config
-        self.vision_encoder: nn.Module = vision_encoder
-        self.text_encoder: nn.Module = text_encoder
-        if head is not None and (
-            head.num_queries != config.num_queries
-            or head.depth != config.qformer_depth
-            or head.use_psa != config.use_psa
-        ):
-            raise ValueError(
-                "injected head capacity/depth/PSA must match PrunerConfig: "
-                f"head=({head.num_queries}, {head.depth}, {head.use_psa}), "
-                f"config=({config.num_queries}, {config.qformer_depth}, "
-                f"{config.use_psa})"
-            )
-        self.head: PrunerHead = head or PrunerHead(
-            num_queries=config.num_queries,
-            depth=config.qformer_depth,
-            use_psa=config.use_psa,
-        )
-
-    @classmethod
-    def from_pretrained(
-        cls,
-        config: PrunerConfig,
-        *,
-        revision: str | None = None,
-        head: PrunerHead | None = None,
-    ) -> Pruner:
-        """Load the exact matched SigLIP2 towers selected by ``config``.
-
-        Args:
-            config (PrunerConfig): Validated architecture choices.
-            revision (str | None): Optional pinned Hugging Face commit/tag.
-            head (PrunerHead | None): Optional already initialized canonical
-                head, supplied after route-independent paired initialization.
-
-        Returns:
-            Pruner: Complete clean model with freshly initialized head.
-        """
-        vision_encoder: nn.Module
-        text_encoder: nn.Module
-        vision_encoder, text_encoder = load_pretrained_backbones(
-            config.backbone,
-            config.vision_depth,
-            revision=revision,
-            vision_position_mode=config.vision_position_mode,
-        )
-        return cls(
-            config,
-            vision_encoder=vision_encoder,
-            text_encoder=text_encoder,
-            head=head,
-        )
+        self.vision_encoder = vision_encoder
+        self.text_encoder = text_encoder
+        self.head = head
 
     def encode_text(
         self,
@@ -212,21 +143,8 @@ class Pruner(nn.Module):
             attention_mask,
         )
 
-    def encode_vision(self, vision_inputs: VisionInputs) -> VisionFeatures:
-        """Dispatch to the configured fixed or NaFlex vision adapter.
-
-        Args:
-            vision_inputs (VisionInputs): Typed fixed-resolution or packed input.
-
-        Returns:
-            VisionFeatures: Encoded patch states, validity mask, and grid.
-
-        Requirements:
-            ``vision_inputs`` is ``Patch32VisionInputs`` when the configured
-            backbone is ``patch32`` and ``NaFlexVisionInputs`` when it is
-            ``naflex``. The configured adapter returns ``VisionFeatures``.
-
-        """
+    def encode_vision(self, vision_inputs: NaFlexVisionInputs) -> VisionFeatures:
+        """Encode packed NaFlex patches."""
         return self.vision_encoder(vision_inputs)
 
     def encode_query(self, text_features: TextFeatures) -> QueryStates:
@@ -258,14 +176,14 @@ class Pruner(nn.Module):
 
     def forward(
         self,
-        vision_inputs: VisionInputs,
+        vision_inputs: NaFlexVisionInputs,
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
     ) -> torch.Tensor:
         """Compose both encoders and the query/patch scorer.
 
         Args:
-            vision_inputs (VisionInputs): Typed fixed or NaFlex visual input.
+            vision_inputs (NaFlexVisionInputs): Packed NaFlex input.
             input_ids (torch.Tensor): Chunked prompt IDs ``(B_prompt, C, 64)``.
             attention_mask (torch.Tensor): Chunked token mask with the same shape.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
+from ..common._design import RELEASED_DESIGN
 from ..common._attention import cross_attention, self_attention
 from ..common._prompt import FeedForward, PromptBlock, _Dimensions, _DROPOUT, _zero_padding
 from ..common._types import QueryStates, TextFeatures, VisionFeatures
@@ -20,25 +21,24 @@ _PRODUCTION_DIMENSIONS: _Dimensions = _Dimensions(
 
 
 class PatchBlock(nn.Module):
-    """Apply patch-to-query attention, optional global PSA, and one FFN.
+    """Apply patch-to-query attention, global PSA, and one FFN.
 
     Attributes:
         cross_layernorm (nn.LayerNorm): Patch-query pre-norm.
         cross_attention (nn.MultiheadAttention): Patch-to-query attention.
-        psa_layernorm (nn.LayerNorm | None): Optional PSA pre-norm.
-        patch_self_attention (nn.MultiheadAttention | None): Optional global PSA.
+        psa_layernorm (nn.LayerNorm): PSA pre-norm.
+        patch_self_attention (nn.MultiheadAttention): Global PSA.
         patch_ffn_layernorm (nn.LayerNorm): Patch FFN pre-norm.
         patch_ffn (FeedForward): Terminal patch feed-forward branch.
         assume_no_patch_padding (bool): CPU-authenticated all-real patch flag;
             skips GPU scalar reads when selecting unmasked attention.
     """
 
-    def __init__(self, dimensions: _Dimensions, *, use_psa: bool) -> None:
+    def __init__(self, dimensions: _Dimensions) -> None:
         """Build one patch-processing block.
 
         Args:
             dimensions (_Dimensions): Hidden, head, and expansion dimensions.
-            use_psa (bool): Whether to include global patch self-attention.
 
         Returns:
             None.
@@ -52,22 +52,11 @@ class PatchBlock(nn.Module):
             batch_first=True,
         )
         self.cross_output_dropout: nn.Dropout = nn.Dropout(_DROPOUT)
-        self.psa_layernorm: nn.LayerNorm | None = (
-            nn.LayerNorm(dimensions.hidden_size) if use_psa else None
+        self.psa_layernorm = nn.LayerNorm(dimensions.hidden_size)
+        self.patch_self_attention = nn.MultiheadAttention(
+            dimensions.hidden_size, dimensions.num_heads, dropout=_DROPOUT, batch_first=True,
         )
-        self.patch_self_attention: nn.MultiheadAttention | None = (
-            nn.MultiheadAttention(
-                dimensions.hidden_size,
-                dimensions.num_heads,
-                dropout=_DROPOUT,
-                batch_first=True,
-            )
-            if use_psa
-            else None
-        )
-        self.psa_output_dropout: nn.Dropout | None = (
-            nn.Dropout(_DROPOUT) if use_psa else None
-        )
+        self.psa_output_dropout = nn.Dropout(_DROPOUT)
         self.patch_ffn_layernorm: nn.LayerNorm = nn.LayerNorm(dimensions.hidden_size)
         self.patch_ffn: FeedForward = FeedForward(dimensions)
         self.patch_ffn_output_dropout: nn.Dropout = nn.Dropout(_DROPOUT)
@@ -99,25 +88,22 @@ class PatchBlock(nn.Module):
         patch = patch + self.cross_output_dropout(cross_output)  # (B, P, H)
         patch = _zero_padding(patch, patch_mask)  # (B, P, H)
 
-        if self.patch_self_attention is not None:
-            if self.psa_layernorm is None or self.psa_output_dropout is None:
-                raise RuntimeError("PSA modules must be present together")
-            psa_input: torch.Tensor = self.psa_layernorm(patch)  # (B, P, H)
-            psa_output: torch.Tensor
-            if self.assume_no_patch_padding or bool(patch_mask.all().item()):
-                psa_output = self_attention(
-                    self.patch_self_attention, psa_input
-                )
-            else:
-                psa_output, _ = self.patch_self_attention(
-                    psa_input,
-                    psa_input,
-                    psa_input,
-                    key_padding_mask=~patch_mask,
-                    need_weights=False,
-                )  # (B, P, H)
-            patch = patch + self.psa_output_dropout(psa_output)  # (B, P, H)
-            patch = _zero_padding(patch, patch_mask)  # (B, P, H)
+        psa_input: torch.Tensor = self.psa_layernorm(patch)  # (B, P, H)
+        psa_output: torch.Tensor
+        if self.assume_no_patch_padding or bool(patch_mask.all().item()):
+            psa_output = self_attention(
+                self.patch_self_attention, psa_input
+            )
+        else:
+            psa_output, _ = self.patch_self_attention(
+                psa_input,
+                psa_input,
+                psa_input,
+                key_padding_mask=~patch_mask,
+                need_weights=False,
+            )  # (B, P, H)
+        patch = patch + self.psa_output_dropout(psa_output)  # (B, P, H)
+        patch = _zero_padding(patch, patch_mask)  # (B, P, H)
 
         patch_delta: torch.Tensor = self.patch_ffn(  # (B, P, H)
             self.patch_ffn_layernorm(patch)
@@ -223,44 +209,17 @@ class PrunerHead(nn.Module):
         prompt_blocks (nn.ModuleList): Ordered prompt-processing blocks.
         patch_blocks (nn.ModuleList): Ordered patch-processing blocks.
         score_head (ScoreHead): Original-plus-refined raw-logit MLP.
-        use_psa (bool): Whether every patch block includes global PSA.
     """
 
-    def __init__(
-        self,
-        *,
-        num_queries: int,
-        depth: int,
-        use_psa: bool,
-        _dimensions: _Dimensions = _PRODUCTION_DIMENSIONS,
-    ) -> None:
-        """Build and initialize the complete scratch-trained head.
-
-        M4.1 uses the default 768/12/3072 dimensions. M4.9 explicitly supplies
-        the same blocks at width 1152; synthetic tests use smaller dimensions.
-
-        Args:
-            num_queries (int): Learned query capacity.
-            depth (int): Number of repeated prompt/patch blocks.
-            use_psa (bool): Whether all patch blocks include global PSA.
-            _dimensions (_Dimensions): Explicit block dimensions.
-
-        Returns:
-            None.
-
-        Raises:
-            ValueError: If query capacity or depth is outside the public design
-                space.
-        """
+    def __init__(self) -> None:
+        """Initialize the released eight-layer, 16-query spatial head."""
         super().__init__()
-        if num_queries not in (16, 32, 64):
-            raise ValueError("num_queries must be one of 16, 32, or 64")
-        if depth not in (2, 4, 8, 12):
-            raise ValueError("depth must be one of 2, 4, 8, or 12")
-        self._dimensions: _Dimensions = _dimensions
-        self.num_queries: int = num_queries
-        self.depth: int = depth
-        self.use_psa: bool = use_psa
+        _dimensions = _PRODUCTION_DIMENSIONS
+        num_queries = RELEASED_DESIGN.num_queries
+        depth = RELEASED_DESIGN.qformer_depth
+        self._dimensions = _dimensions
+        self.num_queries = num_queries
+        self.depth = depth
         self.text_adapter: nn.Linear = nn.Linear(
             _dimensions.hidden_size, _dimensions.hidden_size
         )
@@ -272,7 +231,7 @@ class PrunerHead(nn.Module):
             [PromptBlock(_dimensions) for _ in range(depth)]
         )
         self.patch_blocks: nn.ModuleList = nn.ModuleList(
-            [PatchBlock(_dimensions, use_psa=use_psa) for _ in range(depth)]
+            [PatchBlock(_dimensions) for _ in range(depth)]
         )
         self.score_head: ScoreHead = ScoreHead(_dimensions)
         initialize_new_module(self)
