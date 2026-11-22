@@ -18,10 +18,14 @@ WEIGHT_REVISIONS = {
 }
 
 
-def verified_weights(path, expected):
+def checkpoint_sha256(path: Path) -> str:
     with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-            raise ValueError(f"Checkpoint SHA-256 differs for {path}")
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verified_weights(path, expected):
+    if checkpoint_sha256(path) != expected:
+        raise ValueError(f"Checkpoint SHA-256 differs for {path}")
     return path
 
 

@@ -8,9 +8,7 @@ from tempfile import TemporaryDirectory
 
 from safetensors.torch import load_file, save_file
 
-from puget.checkpoints import TRANSFER_FORMAT, video_weights
-
-from .run import digest
+from puget.checkpoints import TRANSFER_FORMAT, checkpoint_sha256, video_weights
 
 STAGES = {"spatial": (1, "macro_ap"), "temporal": (2, "loss"), "temporal-pft": (3, "loss")}
 
@@ -31,7 +29,7 @@ def best_checkpoint(name, report):
 
 def export_checkpoint(name, checkpoint, output, expected=None):
     weights = checkpoint / "model.safetensors"
-    checksum = digest(weights)
+    checksum = checkpoint_sha256(weights)
     if expected is not None and checksum != expected:
         raise ValueError("Checkpoint changed since validation")
     state = load_file(weights, device="cpu")
@@ -49,7 +47,7 @@ def export_checkpoint(name, checkpoint, output, expected=None):
         temporary.mkdir()
         model_file = temporary / "model.safetensors"
         save_file(state, model_file, metadata={"format": "pt"})
-        config = {"format": TRANSFER_FORMAT, "checkpoint": name, "sha256": digest(model_file),
+        config = {"format": TRANSFER_FORMAT, "checkpoint": name, "sha256": checkpoint_sha256(model_file),
                   "source_sha256": checksum}
         (temporary / "config.json").write_text(json.dumps(config, indent=2) + "\n")
         temporary.rename(output)

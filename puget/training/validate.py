@@ -10,11 +10,11 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 
+from puget.checkpoints import checkpoint_sha256
 from puget.model.common._types import TextFeatures, VisionFeatures
 from puget.runtime import flash_attention
-from puget.training.train import PreparedBatches, _single_batch, build_training
 
-from .run import digest
+from .train import PreparedBatches, _single_batch, build_training
 
 
 def patch_ap(scores, labels):
@@ -89,7 +89,7 @@ def main():
                 **metrics(module, batches, args.stage, args.temporal_input, device),
                 "epoch": state["epoch"], "step": state["global_step"],
                 "checkpoint": os.path.relpath(path.resolve(), args.output.resolve().parent),
-                "model_sha256": digest(weights),
+                "model_sha256": checkpoint_sha256(weights),
             })
     if not records:
         raise ValueError(f"No completed checkpoints in {args.run}")

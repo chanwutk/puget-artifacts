@@ -108,7 +108,7 @@ torchrun --nproc-per-node=8 -m puget.training.train --stage 2 \\
   --temporal-input towers --batches "$WORK/temporal-towers-train" \\
   --initial "$WORK/spatial" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
   --output "$WORK/temporal-run"
-python -m reproduce.validate --stage 2 --run "$WORK/temporal-run" \\
+python -m puget.training.validate --stage 2 --run "$WORK/temporal-run" \\
   --temporal-input towers --batches "$WORK/temporal-towers-validation" \\
   --initial "$WORK/spatial" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
   --output "$WORK/temporal-validation.json"

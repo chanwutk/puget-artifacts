@@ -105,7 +105,7 @@ GPUS_PER_NODE=8
 torchrun --nproc-per-node="$GPUS_PER_NODE" -m puget.training.train --stage 1 \\
   --batches "$WORK/spatial-train" --spatial-pos-weight "$SPATIAL_WEIGHT" \\
   --output "$WORK/spatial-run"
-python -m reproduce.validate --stage 1 --run "$WORK/spatial-run" \\
+python -m puget.training.validate --stage 1 --run "$WORK/spatial-run" \\
   --batches "$WORK/spatial-validation" --spatial-pos-weight "$SPATIAL_WEIGHT" \\
   --output "$WORK/spatial-validation.json"
 ```

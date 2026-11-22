@@ -17,7 +17,7 @@ from reproduce.batches import project_ranges
 from reproduce.export import best_checkpoint, export_checkpoint
 from reproduce.preferences import first_stable, temporal_masks
 from reproduce.run import digest
-from reproduce.validate import patch_ap
+from puget.training.validate import patch_ap
 from reproduce import temporal_data
 from reproduce.temporal_data import classify, select
 from puget.data.spatial.config import BuildConfig

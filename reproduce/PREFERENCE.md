@@ -50,7 +50,7 @@ torchrun --nproc-per-node=8 -m puget.training.train --stage 3 \\
   --batches "$WORK/preference-train" --initial "$WORK/temporal" \\
   --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
   --output "$WORK/preference-run"
-python -m reproduce.validate --stage 3 --run "$WORK/preference-run" \\
+python -m puget.training.validate --stage 3 --run "$WORK/preference-run" \\
   --batches "$WORK/preference-validation" --initial "$WORK/temporal" \\
   --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
   --output "$WORK/preference-validation.json"
