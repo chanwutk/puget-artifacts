@@ -27,6 +27,7 @@ To replay verified targets, use a roster containing `target_spatial` (cube
 by flattened patch) and `target_frame_temporal` (one boolean per frame).
 
 ```bash
+# Generate spatial and temporal mask targets verified by Qwen.
 python -m reproduce.preferences --roster "$WORK/video-roster.jsonl" \
   --ranges "$WORK/ranges" --spatial-weights "$WORK/spatial" \
   --output "$WORK/preference.jsonl"
@@ -39,20 +40,26 @@ six and the frozen text prefix through block 23. The trainer recomputes the
 remaining frozen blocks and trains independent patch and frame BCEs.
 
 ```bash
+# Prepare the training and validation splits separately.
 for split in train validation; do
-  python -m reproduce.batches preference --roster "$WORK/preference.jsonl" \\
+  # Cache the frozen tower prefixes and package the verified mask targets.
+  python -m reproduce.batches preference --roster "$WORK/preference.jsonl" \
     --split "$split" --output "$WORK/preference-$split"
 done
 
+# Read the positive patch weight from the training batches.
 SPATIAL_WEIGHT=$(pos_weight "$WORK/preference-train/batches.json" target_spatial)
+# Read the positive frame weight from the training batches.
 TEMPORAL_WEIGHT=$(pos_weight "$WORK/preference-train/batches.json" target_frame_temporal)
-torchrun --nproc-per-node=8 -m puget.training.train --stage 3 \\
-  --batches "$WORK/preference-train" --initial "$WORK/temporal" \\
-  --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
+# Fine-tune both pruner paths from the selected temporal checkpoint.
+torchrun --nproc-per-node=8 -m puget.training.train --stage 3 \
+  --batches "$WORK/preference-train" --initial "$WORK/temporal" \
+  --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \
   --output "$WORK/preference-run"
-python -m puget.training.validate --stage 3 --run "$WORK/preference-run" \\
-  --batches "$WORK/preference-validation" --initial "$WORK/temporal" \\
-  --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \\
+# Record the combined spatial and temporal validation loss for each checkpoint.
+python -m puget.training.validate --stage 3 --run "$WORK/preference-run" \
+  --batches "$WORK/preference-validation" --initial "$WORK/temporal" \
+  --spatial-pos-weight "$SPATIAL_WEIGHT" --temporal-pos-weight "$TEMPORAL_WEIGHT" \
   --output "$WORK/preference-validation.json"
 ```
 
@@ -60,8 +67,10 @@ Export a specific checkpoint by directory or select by the lowest held-out
 combined loss, the mean of spatial and temporal BCE across validation questions.
 
 ```bash
-python -m reproduce.export temporal-pft --checkpoint /path/to/preference-run/checkpoint-N \\
+# Export the specified preference checkpoint.
+python -m reproduce.export temporal-pft --checkpoint /path/to/preference-run/checkpoint-N \
   --output "$WORK/preference-explicit"
-python -m reproduce.export temporal-pft --best "$WORK/preference-validation.json" \\
+# Export the checkpoint with the lowest combined validation loss.
+python -m reproduce.export temporal-pft --best "$WORK/preference-validation.json" \
   --output "$WORK/temporal-pft"
 ```
