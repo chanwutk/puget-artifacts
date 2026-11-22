@@ -13,7 +13,8 @@ import torch
 from .spatial._adapter import SpatialCore
 from .common._video import (
     _compact_text,
-    _TemporalPrunerBase,
+    frame_timing,
+    pool_patch_logits,
     _Timing,
     EncodedText,
     JointPrunerOutput,
@@ -145,7 +146,7 @@ class SpatialTemporalPruner(nn.Module):
             geometry. Complete frame pairs and all-real patches are guaranteed by
             the CPU data boundary; module placement/autocast belongs to callers.
         """
-        timing: _Timing = _TemporalPrunerBase._frame_timing(batch)
+        timing: _Timing = frame_timing(batch)
         with torch.no_grad():
             encoding: SpatialEncoding = self.source.adapter.encode_vision(batch)
             prefix: EncodedText = self.source.adapter.encode_text(batch)
@@ -172,7 +173,7 @@ class SpatialTemporalPruner(nn.Module):
             summaries.append(summary)
         spatial: torch.Tensor  # (B,C,P)
         valid_patches: torch.Tensor  # (B,C,P)
-        spatial, valid_patches = _TemporalPrunerBase._pool_patch_logits(
+        spatial, valid_patches = pool_patch_logits(
             self.source.spatial_head(encoding.original_patches, patches),
             batch.patch_mask,
         )

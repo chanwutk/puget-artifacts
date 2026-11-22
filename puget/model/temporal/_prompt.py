@@ -9,10 +9,10 @@ import torch
 from torch import nn
 
 from ..common._prompt import _prompt_forward
-from ..common._video import EncodedText, TemporalPromptEncoder
+from ..common._video import EncodedText
 
 
-class IndependentTemporalPromptEncoder(TemporalPromptEncoder):
+class IndependentTemporalPromptEncoder(nn.Module):
     """Encode temporal queries with their own prompt weights.
 
     Attributes:

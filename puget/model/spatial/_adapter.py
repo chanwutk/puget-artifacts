@@ -19,9 +19,7 @@ from ..common._prompt import _prompt_forward
 from ._core import Pruner, encode_chunked_text
 from ..common._video import (
     EncodedText,
-    PatchScoreHead,
     SpatialEncoding,
-    SpatialPrunerAdapter,
     TemporalPrunerBatch,
 )
 
@@ -84,10 +82,12 @@ class SpatialCore(nn.Module):
         self.patch_blocks: nn.ModuleList = cast(nn.ModuleList, copied.patch_blocks)
 
 
-class NaFlexSpatialAdapter(SpatialPrunerAdapter):
+class NaFlexSpatialAdapter(nn.Module):
     """Adapt the vision tower, text prefix, and spatial head to video frames.
 
     The adapter registers its modules under ``adapter.`` for checkpoint loading.
+    Only set ``assume_no_patch_padding`` when the input contains all real patches.
+    Text padding is handled separately.
 
     Attributes:
         vision_encoder (nn.Module): Frozen SigLIP2 Base NaFlex vision tower.
@@ -96,6 +96,8 @@ class NaFlexSpatialAdapter(SpatialPrunerAdapter):
         hidden_size (int): Fixed hidden width, 768.
         depth (int): Fixed Q-Former depth, eight.
     """
+
+    assume_no_patch_padding: bool = False
 
     def __init__(
         self,
@@ -393,7 +395,7 @@ class NaFlexSpatialAdapter(SpatialPrunerAdapter):
         )
 
 
-class SpatialScoreHead(PatchScoreHead):
+class SpatialScoreHead(nn.Module):
     """Expose the spatial score MLP under its checkpoint key names."""
 
     def __init__(self, source: ScoreHead) -> None:

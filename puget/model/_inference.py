@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from .common._video import _TemporalPrunerBase, JointPrunerOutput, TemporalPrunerBatch
+from .common._video import frame_timing, pool_patch_logits, JointPrunerOutput, TemporalPrunerBatch
 from ._branches import PugetBranches
 
 
@@ -47,7 +47,7 @@ class PugetPruner(nn.Module):
         spatial = self.source.spatial_head(encoding.original_patches, encoding.refined_patches)
         temporal = None
         if self.source.temporal_head is not None:
-            timing = _TemporalPrunerBase._frame_timing(batch)
+            timing = frame_timing(batch)
             states = self.source._temporal_from_summaries(timing, summaries, text)
             temporal = self.source.temporal_head(states)
         return FrameRelevanceOutput(spatial, temporal)
@@ -72,7 +72,7 @@ class PugetPruner(nn.Module):
         frame_scores = frames.spatial_logits
         if frames.temporal_logits is None:
             frame_scores = frame_scores.float()
-        spatial, patch_mask = _TemporalPrunerBase._pool_patch_logits(frame_scores, batch.patch_mask)
+        spatial, patch_mask = pool_patch_logits(frame_scores, batch.patch_mask)
         logits = spatial.float()
         if frames.temporal_logits is not None:
             temporal = frames.temporal_logits.reshape(

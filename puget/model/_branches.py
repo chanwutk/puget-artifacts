@@ -14,11 +14,9 @@ from .temporal._prompt import IndependentTemporalPromptEncoder
 from .common._design import RELEASED_DESIGN
 from .common._video import (
     _compact_text,
-    _TemporalPrunerBase,
     _Timing,
     EncodedText,
     SpatialEncoding,
-    SpatialPrunerAdapter,
     TemporalPrunerBatch,
 )
 
@@ -32,7 +30,7 @@ class PugetBranches(nn.Module):
     def __init__(
         self,
         *,
-        adapter: SpatialPrunerAdapter,
+        adapter: NaFlexSpatialAdapter,
         temporal_prompt: IndependentTemporalPromptEncoder | None,
         spatial_head: SpatialScoreHead,
         text_tail: nn.Module,
@@ -40,7 +38,7 @@ class PugetBranches(nn.Module):
         """Take ownership of inherited modules and an independent prompt copy.
 
         Args:
-            adapter (SpatialPrunerAdapter): Loaded spatial checkpoint's adapter.
+            adapter (NaFlexSpatialAdapter): Loaded spatial checkpoint's adapter.
             temporal_prompt (IndependentTemporalPromptEncoder): Independently copied prompt.
             spatial_head (SpatialScoreHead): Loaded original score MLP.
             text_tail (nn.Module): Loaded inherited text suffix.
@@ -61,7 +59,7 @@ class PugetBranches(nn.Module):
         hidden_size = RELEASED_DESIGN.hidden_size
         depth = RELEASED_DESIGN.qformer_depth
         num_heads = RELEASED_DESIGN.num_heads
-        self.adapter: SpatialPrunerAdapter = adapter.requires_grad_(False)
+        self.adapter: NaFlexSpatialAdapter = adapter.requires_grad_(False)
         self.text_tail: nn.Module = text_tail.requires_grad_(False)
         self.spatial_head: SpatialScoreHead = spatial_head.requires_grad_(False)
         self.depth: int = depth
@@ -166,10 +164,9 @@ class PugetBranches(nn.Module):
             )
             patches: torch.Tensor = encoding.refined_patches  # (B,F,P,H)
         if not self.summary_poolers:
-            adapter = cast(NaFlexSpatialAdapter, self.adapter)
             with torch.no_grad():
                 for index, query in enumerate(spatial_queries):
-                    patches = adapter.spatial_layer(index, patches, query, batch.patch_mask)
+                    patches = self.adapter.spatial_layer(index, patches, query, batch.patch_mask)
             return SpatialEncoding(encoding.original_patches, patches), (), text
         summaries: list[torch.Tensor] = []
         for layer_index in range(self.depth):

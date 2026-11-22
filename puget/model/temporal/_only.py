@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from ..common._video import _TemporalPrunerBase, _Timing, EncodedText, TemporalPrunerBatch
+from ..common._video import frame_timing, _Timing, EncodedText, TemporalPrunerBatch
 from .._branches import PugetBranches
 
 
@@ -65,7 +65,7 @@ class TemporalOnlyPruner(nn.Module):
             do not average logits into cubes before calculating the loss.
             The temporal loss treats spatial inputs as frozen.
         """
-        timing: _Timing = _TemporalPrunerBase._frame_timing(batch)
+        timing: _Timing = frame_timing(batch)
         summaries: tuple[torch.Tensor, ...]  # Each: (B,F,H)
         text: EncodedText
         # Drop the completed patch states before starting temporal execution.
