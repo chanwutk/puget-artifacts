@@ -13,7 +13,7 @@ pip install -e .
 ## One pruner, three checkpoints
 
 The pruner architecture lives in `puget.model`. Its SigLIP encoders are in
-`towers`, the scoring paths are in `spatial` and `temporal`, and shared prompt
+`towers/_vision.py` and `towers/_text.py`, the scoring paths are in `spatial` and `temporal`, and shared prompt
 attention and tensor contracts are in `common`. Input preprocessing is in `utils`. All three checkpoints use the same spatial path. The first trains and runs only that path. The second trains the temporal path with the spatial path frozen, and the third fine-tunes both. During joint inference, Puget averages each branch's logits across a pair of adjacent frames, then multiplies the spatial and temporal probabilities. The paths have
 separate scoring heads. The temporal path reads spatial frame summaries.
 

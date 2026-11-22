@@ -6,7 +6,7 @@ from typing import cast
 import torch
 from torch import nn
 
-from puget.model.towers._backbones import NaFlexVisionTail
+from puget.model.towers._vision import NaFlexVisionTail
 from puget.model.common._video import EncodedText, SpatialEncoding, TemporalPrunerBatch
 from puget.model.spatial._adapter import M41SpatialCore, M41SpatialPrunerAdapter
 

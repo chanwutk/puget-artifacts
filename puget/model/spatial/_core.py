@@ -8,7 +8,7 @@ from typing import cast
 import torch
 from torch import nn
 
-from ..towers._backbones import Siglip2TextEncoder
+from ..towers._text import Siglip2TextEncoder
 from ._layers import PrunerHead
 from ..common._types import (
     NaFlexVisionInputs,

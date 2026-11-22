@@ -8,7 +8,7 @@ from typing import cast
 import torch
 from torch import nn
 
-from ..towers._backbones import Siglip2TextEncoder, Siglip2TextPrefix, Siglip2TextTail
+from ..towers._text import Siglip2TextEncoder, Siglip2TextPrefix, Siglip2TextTail
 from ._layers import PatchBlock, PrunerHead, ScoreHead
 from ..common._types import NaFlexVisionInputs, TextFeatures, VisionFeatures
 from ..common._attention import (

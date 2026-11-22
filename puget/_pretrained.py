@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, cast
 
 import torch
 
-from .model.towers._backbones import NaFlexVisionEncoder, Siglip2TextEncoder
+from .model.towers._text import Siglip2TextEncoder
+from .model.towers._vision import NaFlexVisionEncoder
 from .model.common._design import BASE_MODEL_ID, BASE_REVISION, SO400M_REVISION, RELEASED_DESIGN
 from .model.spatial._model import M49Pruner
 

@@ -28,7 +28,9 @@ puget/data/temporal_labels/contracts.py	exprs/M6.2_temporal_relevance_data/disti
 puget/data/temporal_labels/localization.py	exprs/M6.2_temporal_relevance_data/distill_utils/localization.py
 puget/data/temporal_labels/output_parsing.py	exprs/M6.2_temporal_relevance_data/distill_utils/output_parsing.py
 puget/model/_preference.py	exprs/M6.13/model.py
-puget/model/towers/_backbones.py	stove/pruner/_backbones.py
+puget/model/towers/_common.py	stove/pruner/_backbones.py
+puget/model/towers/_text.py	stove/pruner/_backbones.py
+puget/model/towers/_vision.py	stove/pruner/_backbones.py
 puget/model/spatial/_layers.py	stove/pruner/_blocks.py
 puget/runtime.py	stove/pruner/_flash.py
 puget/model/common/_attention.py	stove/pruner/_flash.py
