@@ -1,8 +1,8 @@
 # Spatial pretraining
 
 The published checkpoint uses base SigLIP2 NaFlex vision, SO400M SigLIP2 text
-and the `text_so400m` Stage 1 head. Its original validation selects epoch 13
-by held-out patch AP. All model tower weights stay frozen during this stage.
+and the `text_so400m` Stage 1 head. All model tower weights stay frozen
+during this stage.
 
 ## Source data and labels
 
@@ -15,6 +15,8 @@ segmentation. See `exprs/M4.0_pruner_pretrain_data/REPRODUCE.md` in the
 experiment checkout for source digests and the canonical builder environment.
 
 ```bash
+SEG=/path/to/segmentation-datasets
+export PUGET_DATASETS="$SEG" STOVE_DATASETS="$SEG"
 python -m nltk.downloader wordnet
 python -m puget.data.spatial.cli download-bdd100k --target "$SEG/bdd100k"
 python -m puget.data.spatial.cli inventory --search-root "$SEG" --output "$WORK/spatial-inventory.json"
@@ -45,7 +47,7 @@ No such snapshot is currently hosted in Puget.
 
 ```bash
 python -m reproduce.run download spatial-roster "$WORK/spatial-roster" \
-  --repo "$SPATIAL_ROSTER_REPO" --revision "$SPATIAL_ROSTER_REVISION"
+  --repo OWNER/ROSTER_DATASET --revision DATASET_COMMIT_SHA
 ```
 
 ## Cache and train
@@ -67,6 +69,7 @@ run spatial-cache plan --roster-root "$ROSTER" --roster-sha256 "$ROSTER_SHA" \
   --output-root "$CACHE" --design-name base --kind vision --split train \
   --worker-count 96 --so400m-revision "$SO400M"
 # Run one worker per part ID, from 0 through 95.
+PART=0
 run spatial-cache worker --roster-root "$ROSTER" --roster-sha256 "$ROSTER_SHA" \
   --cache-root "$CACHE" --design-name base --part-id "$PART" \
   --so400m-revision "$SO400M" --log-file "$CACHE/worker-${PART}.log"
@@ -80,8 +83,14 @@ the three contract paths. Use `run spatial-calibrate` for the real GPU
 calibration. Build the validation plan from the validation caches with
 `run spatial-validation-plan`. Launch the original Stage 1 trainer and AP
 watcher using the plan/authenticated source commands in
-`exprs/M4.9.5_validation/README.md`. Set `PLAN_SHA` to the plan's semantic `sha256` field. The training worker is
-`run spatial-train --plan "$PLAN" --plan-sha256 "$PLAN_SHA" --stage 1 --output-root "$RUN"`.
+`exprs/M4.9.5_validation/README.md`.
+
+```bash
+PLAN=/path/to/final-spatial-training.plan.json
+PLAN_SHA=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$PLAN")
+run spatial-train --plan "$PLAN" --plan-sha256 "$PLAN_SHA" --stage 1 --output-root "$WORK/spatial-native"
+```
+
 The original recipe uses effective batch 256, a twenty-epoch cosine horizon,
 5% warmup and held-out macro-AP patience three.
 
@@ -95,13 +104,29 @@ original worker. Use its training-only positive weight from
 python -m reproduce.batches spatial --expr "$EXPR" --plan "$PLAN" \
   --plan-sha256 "$PLAN_SHA" --split train --output "$WORK/spatial-batches"
 torchrun --nproc-per-node=8 -m puget.training.train --stage 1 \
-  --batches "$WORK/spatial-batches" --spatial-pos-weight "$SPATIAL_POS_WEIGHT" \
+  --batches "$WORK/spatial-batches" --spatial-pos-weight "$(pos_weight "$WORK/spatial-batches/batches.json" target_spatial)" \
   --gradient-accumulation 32 --output "$WORK/spatial-trained"
 ```
 
-A selected checkpoint it creates can feed Stage 2 directly with
-`--initial /path/to/checkpoint-N`. The historical Stage 1 epoch
-13 checkpoint can also be exported locally with
-`run spatial-export --checkpoint "$EPOCH13" --design text_so400m --repo puget/spatial --staging "$WORK/exports"`.
-Pass the resulting export directory to Stage 2. That command stages files
-locally unless run with its separate upload option.
+## Select and export the checkpoint
+
+Choose the checkpoint with the highest held-out patch macro-AP among completed
+validation epochs. Break an exact tie by choosing the earlier epoch. For a
+checkpoint produced by the cleaned trainer, pass the selected directory to
+Stage 2 with `--initial /path/to/selected-spatial-checkpoint`.
+
+The AP watcher writes `stage1/selection.json` under the native training run
+directory. Replace the example paths with your checkout and run paths. The
+exporter creates a `spatial/` subdirectory under the output path.
+
+```bash
+# Export a specific checkpoint.
+python -m reproduce.export spatial --expr /path/to/expr \
+  --checkpoint /path/to/spatial-run/stage1/epoch_007 \
+  --output /path/to/exports/explicit
+
+# Export the checkpoint with the highest validation AP.
+python -m reproduce.export spatial --expr /path/to/expr \
+  --best /path/to/spatial-run/stage1/selection.json \
+  --output /path/to/exports/best
+```

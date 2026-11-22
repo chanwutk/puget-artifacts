@@ -5,6 +5,14 @@ and the pinned Puget checkpoints. The converter can also read an original
 checkpoint directory supplied with `--source`. For a native M6.11 or M6.13
 Trainer checkpoint, supply the trusted `--source-sha256` as well.
 
+For a new run, select the checkpoint from the completed held-out validation
+epochs before exporting. Use the highest patch macro-AP for spatial
+pretraining, the lowest all-question frame BCE for temporal pretraining, and
+the lowest all-question combined loss for preference fine-tuning. Break exact
+ties by choosing the earlier epoch. See the [reproduction guides](../reproduce/README.md)
+for the commands to export a specific native checkpoint or let validation select
+it. The example below transfers the pinned paper checkpoint.
+
 ```bash
 STOVE_ENFORCE_FA=0 python -m transfers.transfer temporal \
   --expr /path/to/expr --output /path/to/transfer-output/temporal

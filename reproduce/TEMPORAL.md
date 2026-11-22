@@ -21,8 +21,11 @@ questions with `sample_id`, `question` and an optional video grouping key.
 The published routes use the original Muse model and max reasoning.
 
 ```bash
+QUESTIONS=/path/to/router-input.jsonl
+MUSE_KEYS=/path/to/muse-api-keys.txt
 run question-types --input "$QUESTIONS" --output-dir "$WORK/m43" \
   --api-key-file "$MUSE_KEYS" --key-count 1 --reasoning-effort max
+cp "$WORK/m43/routes.jsonl" "$WORK/routes.jsonl"
 ```
 
 To skip routing and still run fresh distillation, use the full category
@@ -30,6 +33,7 @@ archive, which has timestamp anchors and the question digests. Supply the
 identical original input question texts.
 
 ```bash
+QUESTIONS=/path/to/router-input.jsonl
 python -m reproduce.run download categories-full "$WORK/categories-full"
 python -m reproduce.replay categories "$WORK/categories-full" \
   --questions "$QUESTIONS" > "$WORK/routes.jsonl"
@@ -55,11 +59,18 @@ source-specific passes. The local/archive passes prioritize longer source
 videos per kind, after excluding earlier passes. Follow
 `build_videomarathon_input.py --help` for its mirror, HPC and panda modes.
 Use the original source lists, removal lists and metadata from the receipts
-in `exprs/M6.2_temporal_relevance_data/HF_DATASETS.md`. Example invocations:
+in `exprs/M6.2_temporal_relevance_data/HF_DATASETS.md`. Set `MUSE_EXPORTS`
+as in the [shared setup](README.md#inputs-shared-by-temporal-and-preference-training).
+The HPC example takes source metadata, an earlier VideoMarathon selection
+to exclude, and the router output for the selected questions.
 
 ```bash
-# Use the legacy route file to preserve its original exclusion set, or an empty
-# file to generate all first-turn MCQA rows with normalized IDs.
+MUSE_KEYS=/path/to/muse-api-keys.txt
+LEGACY_ROUTES=/path/to/legacy-llava-routes.jsonl
+VIDEO_SOURCES=/path/to/videomarathon-hpc-sources.json
+PRIOR_INPUT=/path/to/prior-videomarathon-input.jsonl
+VM_ROUTES=/path/to/videomarathon-routes.jsonl
+# Use an empty LEGACY_ROUTES file to generate all first-turn MCQA rows.
 run question-input --qa-dir "$WORK/llava-qa" --routed "$LEGACY_ROUTES" --output "$WORK/llava-mcqa.jsonl"
 run llava-select --run-dir "$WORK/llava-muse" --input "$WORK/llava-mcqa.jsonl" \
   --routes "$WORK/routes.jsonl" --api-key-file "$MUSE_KEYS" \
@@ -74,9 +85,13 @@ run distillation-export --run-dir "$WORK/llava-muse" \
   --output-dir "$MUSE_EXPORTS/export_v2_20261024_final"
 ```
 
-For a prepared single part, use `run distill --manifest "$PART_MANIFEST"
---routes "$PART_ROUTES" --output-dir "$PART_OUTPUT" --api-key-file "$MUSE_KEYS"
---key-count 1 --processes 8`. Export the four VideoMarathon passes under their original directory names
+For a prepared single part, pass its manifest and routes directly:
+
+```bash
+run distill --manifest /path/to/part-manifest.jsonl --routes /path/to/part-routes.jsonl \
+  --output-dir "$WORK/muse-part" --api-key-file "$MUSE_KEYS" --key-count 1 --processes 8
+```
+ Export the four VideoMarathon passes under their original directory names
 listed in `HF_DATASETS.md`. Keep the independent exports separate. The
 historical early LLaVA parts used an older prompt bundle. The Hub archive
 preserves their actual results.
@@ -96,13 +111,14 @@ published roster cannot be reconstructed from the two Hub core tables alone.
 To use a recorded roster, obtain the authenticated V1 mean training plan and
 its underlying train and validation inventories. A Hub copy can be retrieved
 with `python -m reproduce.run download temporal-roster "$WORK/roster" --repo
-"$TEMPORAL_ROSTER_REPO" --revision "$TEMPORAL_ROSTER_REVISION"`. Give the
+OWNER/ROSTER_DATASET --revision DATASET_COMMIT_SHA`. Give the
 raw-input adapter `--inventory` to use a relocated inventory with the exact
 digest recorded in the plan. Original GPU workers still use the recorded
 directory layout.
 The original plan is identified in `exprs/M6.11/results_config.yaml` as
 `v1_muse_mean_lr1e5`. To make a training plan from the native V6 parent and
-the five original Muse export directories, run:
+the five original Muse export directories, use `V6_PLAN` and `MUSE_EXPORTS`
+from the [shared setup](README.md#inputs-shared-by-temporal-and-preference-training):
 
 ```bash
 run temporal-plan --pooling mean --parent-plan "$V6_PLAN" \
@@ -128,7 +144,14 @@ local files for Ego4D, ActivityNet and compact VideoMarathon copies. For
 Panda-10M, make the required local videos available from the original zip
 parts. When an original path already exists, it can be used directly.
 
+The inventory path and digest come from the plan's `data` entry for training
+or `validation_data` for validation. For training:
+
 ```bash
+PLAN="$WORK/temporal.plan.json"
+TRAIN_INVENTORY=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"]["path"])' "$PLAN")
+TRAIN_INVENTORY_SHA=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["data"]["sha256"])' "$PLAN")
+LOCATIONS=/path/to/media-locations.json
 python -m reproduce.media --inventory "$TRAIN_INVENTORY" \
   --inventory-sha256 "$TRAIN_INVENTORY_SHA" --locations "$LOCATIONS" \
   --output "$WORK/media-train"
@@ -153,6 +176,7 @@ python -m reproduce.batches raw --expr "$EXPR" --plan "$PLAN" \
   --plan-sha256 "$(sha "$PLAN")" --split train --ranges "$WORK/ranges" \
   --media-map "$WORK/media-train/paths.json" --output "$WORK/temporal-raw"
 
+SPATIAL_CHECKPOINT=/path/to/selected-spatial-checkpoint
 python -m puget.training.cache_temporal --initial "$SPATIAL_CHECKPOINT" \
   --batches "$WORK/temporal-raw" --output "$WORK/temporal-towers"
 ```
@@ -167,7 +191,7 @@ positive weight from `temporal-raw/batches.json`.
 # Use raw and temporal-raw for live towers, or towers and temporal-towers.
 torchrun --nproc-per-node=8 -m puget.training.train --stage 2 \
   --temporal-input towers --batches "$WORK/temporal-towers" \
-  --initial "$SPATIAL_CHECKPOINT" --temporal-pos-weight "$TEMPORAL_POS_WEIGHT" \
+  --initial "$SPATIAL_CHECKPOINT" --temporal-pos-weight "$(pos_weight "$WORK/temporal-raw/batches.json" target_frame_muse)" \
   --gradient-accumulation 6 --output "$WORK/temporal-trained"
 ```
 
@@ -176,5 +200,31 @@ To reuse an authenticated original-Muse summary cache, use
 and `--temporal-input summaries` in training. The historical run instead
 read authenticated frozen prefix caches. Its worker is `run temporal-train
 --plan "$PLAN" --plan-sha256 "$(sha "$PLAN")"` with the original distributed
-launch and validation setup from `exprs/M6.11/PLAN.md`. The paper uses its
-selected epoch 4 checkpoint.
+launch and validation setup from `exprs/M6.11/PLAN.md`.
+
+## Select and export the checkpoint
+
+Choose the checkpoint with the lowest held-out frame BCE across all validation
+questions. Compare completed validation epochs and break an exact tie by
+choosing the earlier epoch. Use the selected cleaned Trainer checkpoint as
+`TEMPORAL_CHECKPOINT` for preference fine-tuning.
+
+Replace the example paths with your checkout and native run paths. The
+`validation_results/` directory contains the completed `epoch_*.json` files
+for that run. For a specific checkpoint, copy
+`metadata.checkpoint_model_sha256` from that checkpoint's validation result
+in place of `MODEL_SHA256_FROM_VALIDATION`.
+
+```bash
+# Export a specific checkpoint.
+python -m reproduce.export temporal --expr /path/to/expr \
+  --checkpoint /path/to/temporal-run/checkpoint-N \
+  --checkpoint-sha256 MODEL_SHA256_FROM_VALIDATION \
+  --output /path/to/exports/temporal-explicit
+
+# Export the checkpoint with the lowest frame BCE.
+python -m reproduce.export temporal --expr /path/to/expr \
+  --best /path/to/temporal-run/validation_results \
+  --plan /path/to/temporal-training.plan.json \
+  --output /path/to/exports/temporal-best
+```
