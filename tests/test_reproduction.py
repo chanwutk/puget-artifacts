@@ -8,6 +8,7 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from reproduce.export import best_video_checkpoint, VIDEO_METRICS
 from reproduce.media import download_media
 from reproduce.preference_plan import bind_padding_labels, no_reuse
 from reproduce.run import digest
@@ -87,6 +88,39 @@ class ReproductionTest(unittest.TestCase):
             self.assertEqual(plan["source_export"], teacher)
             self.assertEqual(plan["validation_sample_count"], 2)
             self.assertEqual(bind_padding_labels(inputs, root), (path, checksum))
+
+    def test_export_selects_by_stage_metric_and_breaks_ties_by_epoch(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan.json"
+            for stage, (schema, metric, objective) in VIDEO_METRICS.items():
+                with self.subTest(stage=stage):
+                    plan.write_text(json.dumps({
+                        "objective": objective, "output_dir": str(root / "run"),
+                        "validation_data": {"sha256": "inventory"}, "validation_sample_count": 4,
+                    }))
+                    for epoch, loss in ((1, 0.5), (2, 0.3), (3, 0.3)):
+                        result = {
+                            "schema_version": schema,
+                            "metadata": {
+                                "epoch": str(epoch), "step": str(epoch * 100),
+                                "checkpoint": str(root / "run" / f"checkpoint-{epoch * 100}"),
+                                "checkpoint_model_sha256": f"checkpoint-{epoch}",
+                                "run_plan_sha256": digest(plan),
+                                "validation_inventory_sha256": "inventory",
+                            },
+                            "views": {"all": {
+                                "sample_count": 4, "temporal_loss": 1 / epoch,
+                                "loss": 1 / epoch, metric: loss,
+                            }},
+                        }
+                        (root / f"epoch_{epoch:03}.json").write_text(json.dumps(result))
+                    self.assertEqual(best_video_checkpoint(stage, plan, root),
+                                     (root.resolve() / "run/checkpoint-200", "checkpoint-2"))
+                    result["views"]["all"]["sample_count"] = 3
+                    (root / "epoch_003.json").write_text(json.dumps(result))
+                    with self.assertRaisesRegex(ValueError, "incomplete validation"):
+                        best_video_checkpoint(stage, plan, root)
 
     def test_scratch_preference_join_preserves_every_target(self):
         with duckdb.connect() as connection:
