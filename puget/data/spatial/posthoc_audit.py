@@ -143,7 +143,6 @@ VIEW_COMPOSITION_SCHEMA: pa.Schema = pa.schema(
         ("route", pa.string()),
         ("view_kind", pa.string()),
         ("row_count", pa.int64()),
-        ("effective_count", pa.int64()),
     ]
 )
 
@@ -157,9 +156,6 @@ CROP_ALL_NEGATIVE_SCHEMA: pa.Schema = pa.schema(
         ("row_count", pa.int64()),
         ("all_negative_count", pa.int64()),
         ("all_negative_fraction", pa.float64()),
-        ("effective_count", pa.int64()),
-        ("effective_all_negative_count", pa.int64()),
-        ("effective_all_negative_fraction", pa.float64()),
     ]
 )
 
@@ -178,11 +174,10 @@ NAFLEX_GEOMETRY_SCHEMA: pa.Schema = pa.schema(
         ("source_aspect_ratio", pa.float64()),
         ("final_aspect_ratio", pa.float64()),
         ("row_count", pa.int64()),
-        ("effective_count", pa.int64()),
     ]
 )
 
-# Exact schema for unique and repeat-weighted ignore-denominator diagnostics.
+# Exact schema for ignore-denominator diagnostics.
 IGNORE_DISAGREEMENT_SCHEMA: pa.Schema = pa.schema(
     [
         ("split", pa.string()),
@@ -195,9 +190,6 @@ IGNORE_DISAGREEMENT_SCHEMA: pa.Schema = pa.schema(
         ("token_count", pa.int64()),
         ("changed_token_count", pa.int64()),
         ("token_disagreement_fraction", pa.float64()),
-        ("effective_token_count", pa.int64()),
-        ("effective_changed_token_count", pa.int64()),
-        ("effective_token_disagreement_fraction", pa.float64()),
     ]
 )
 
@@ -445,8 +437,7 @@ def build_audit_tables(connection: duckdb.DuckDBPyConnection) -> AuditTables:
         """
         SELECT v.split, p.source_aggregate, p.provenance_stratum,
                v.route, v.view_kind,
-               count(*)::BIGINT AS row_count,
-               sum(v.repeat_count)::BIGINT AS effective_count
+               count(*)::BIGINT AS row_count
         FROM views AS v
         JOIN prompts AS p USING (base_example_id)
         GROUP BY ALL
@@ -462,15 +453,7 @@ def build_audit_tables(connection: duckdb.DuckDBPyConnection) -> AuditTables:
                count(*)::BIGINT AS row_count,
                count_if(v.positive_cells = 0)::BIGINT AS all_negative_count,
                (count_if(v.positive_cells = 0)::DOUBLE / count(*))::DOUBLE
-                   AS all_negative_fraction,
-               sum(v.repeat_count)::BIGINT AS effective_count,
-               sum(CASE WHEN v.positive_cells = 0
-                        THEN v.repeat_count ELSE 0 END)::BIGINT
-                   AS effective_all_negative_count,
-               (sum(CASE WHEN v.positive_cells = 0
-                         THEN v.repeat_count ELSE 0 END)::DOUBLE
-                / sum(v.repeat_count))::DOUBLE
-                   AS effective_all_negative_fraction
+                   AS all_negative_fraction
         FROM views AS v
         JOIN prompts AS p USING (base_example_id)
         WHERE v.route = 'patch32'
@@ -491,8 +474,7 @@ def build_audit_tables(connection: duckdb.DuckDBPyConnection) -> AuditTables:
                    AS source_aspect_ratio,
                (v.grid_width::DOUBLE / v.grid_height)::DOUBLE
                    AS final_aspect_ratio,
-               count(*)::BIGINT AS row_count,
-               sum(v.repeat_count)::BIGINT AS effective_count
+               count(*)::BIGINT AS row_count
         FROM views AS v
         JOIN prompts AS p USING (base_example_id)
         WHERE v.route = 'naflex'
@@ -513,14 +495,7 @@ def build_audit_tables(connection: duckdb.DuckDBPyConnection) -> AuditTables:
                sum(v.ignore_disagreement_cells)::BIGINT AS changed_token_count,
                (sum(v.ignore_disagreement_cells)::DOUBLE
                 / sum(v.grid_height::BIGINT * v.grid_width))::DOUBLE
-                   AS token_disagreement_fraction,
-               sum(v.repeat_count::BIGINT * v.grid_height * v.grid_width)::BIGINT
-                   AS effective_token_count,
-               sum(v.repeat_count::BIGINT * v.ignore_disagreement_cells)::BIGINT
-                   AS effective_changed_token_count,
-               (sum(v.repeat_count::BIGINT * v.ignore_disagreement_cells)::DOUBLE
-                / sum(v.repeat_count::BIGINT * v.grid_height * v.grid_width))::DOUBLE
-                   AS effective_token_disagreement_fraction
+                   AS token_disagreement_fraction
         FROM views AS v
         JOIN prompts AS p USING (base_example_id)
         GROUP BY ALL
@@ -645,7 +620,7 @@ def _row_mapping(
                {canvas_expressions},
                v.grid_height, v.grid_width, v.labels,
                {requested_presence_expression}, v.positive_cells,
-               v.repeat_count, v.resolution_bucket, v.requested_patch_cap,
+               v.resolution_bucket, v.requested_patch_cap,
                v.selected_patch_cap, v.native_patch_area, v.applied_scale,
                v.ignore_disagreement_cells,
                p.prompt_text, p.family, {template_version_expression}, p.template_id,
@@ -786,7 +761,6 @@ def _view_from_row(row: Mapping[str, Any]) -> ViewRecord:
         labels=tuple(bool(value) for value in row["labels"]),
         requested_category_present=bool(row["requested_category_present"]),
         positive_cells=int(row["positive_cells"]),
-        repeat_count=int(row["repeat_count"]),
         resolution_bucket=(
             None if resolution_bucket is None else str(resolution_bucket)
         ),

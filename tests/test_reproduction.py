@@ -50,7 +50,6 @@ class ReproductionTest(unittest.TestCase):
         for config in (BuildConfig(), BuildConfig(naflex_patch_cap=200)):
             tiles, naflex = expand_views((image,), (prompt,), config, workers=1)
             self.assertEqual({row.view_kind for row in naflex}, {"naflex_downscale", "naflex_no_downscale"})
-            self.assertTrue(all(row.repeat_count == 1 for row in (*tiles, *naflex)))
             _validate_view_rosters({image.physical_id: image}, (prompt,), tiles, naflex, config)
             native = next(row for row in naflex if row.view_kind == "naflex_no_downscale")
             self.assertEqual(native.selected_patch_cap, config.naflex_patch_cap)

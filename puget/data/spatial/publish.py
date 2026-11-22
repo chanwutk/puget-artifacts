@@ -145,7 +145,6 @@ VIEW_SCHEMA: pa.Schema = pa.schema(
         ("labels", pa.list_(pa.bool_())),
         ("requested_category_present", pa.bool_()),
         ("positive_cells", pa.int32()),
-        ("repeat_count", pa.int32()),
         ("resolution_bucket", pa.string()),
         ("requested_patch_cap", pa.int32()),
         ("selected_patch_cap", pa.int32()),
@@ -209,7 +208,6 @@ def _tiled_geometry_metadata() -> dict[str, object]:
         "floor_short_edge_rounding": "round_half_up",
         "floor_crop_offset": "sha256_modulo_inclusive",
         "tile_order": "row_major_non_overlapping",
-        "repeat_policy": "equal_tile_weight",
     }
 
 
@@ -239,7 +237,6 @@ def _native_multiscale_geometry_metadata(patch_cap: int) -> dict[str, object]:
             },
         },
         "label_rasterization": "direct_from_source_mask_at_final_geometry",
-        "repeat_policy": "equal_view_weight",
     }
 
 
@@ -520,7 +517,7 @@ def _publication_contract(
 
 
 def _view_content_digest(views: tuple[ViewRecord, ...]) -> str:
-    """Hash ordered view identities, repeats, and exact Boolean labels.
+    """Hash ordered view identities and exact Boolean labels.
 
     Args:
         views (tuple[ViewRecord, ...]): Stable-ID-sorted route rows.
@@ -532,7 +529,6 @@ def _view_content_digest(views: tuple[ViewRecord, ...]) -> str:
     for view in views:
         digest.update(view.sample_id.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(view.repeat_count.to_bytes(4, "little", signed=False))
         digest.update(view.grid_height.to_bytes(4, "little", signed=False))
         digest.update(view.grid_width.to_bytes(4, "little", signed=False))
         digest.update(bytes(view.labels))
@@ -661,7 +657,6 @@ def _view_row(view: ViewRecord) -> dict[str, object]:
         "labels": view.labels,
         "requested_category_present": view.requested_category_present,
         "positive_cells": view.positive_cells,
-        "repeat_count": view.repeat_count,
         "resolution_bucket": view.resolution_bucket,
         "requested_patch_cap": view.requested_patch_cap,
         "selected_patch_cap": view.selected_patch_cap,
@@ -806,18 +801,10 @@ def _audit_rows(
             f"{view.route}/{prompt.source_aggregate}",
         )
         add(
-            "effective_view",
-            view.split.value,
-            "route_source_aggregate",
-            f"{view.route}/{prompt.source_aggregate}",
-            view.repeat_count,
-        )
-        add(
-            "effective_view",
+            "view",
             view.split.value,
             "route_provenance_stratum",
             f"{view.route}/{prompt.provenance_stratum}",
-            view.repeat_count,
         )
         add("view", view.split.value, "view_kind", view.view_kind)
         add(
@@ -832,7 +819,6 @@ def _audit_rows(
             "all_negative",
             str(view.positive_cells == 0).lower(),
         )
-        add("view", view.split.value, "repeat_count", str(view.repeat_count))
         if view.resolution_bucket is not None:
             add("view", view.split.value, "resolution_bucket", view.resolution_bucket)
             add(
@@ -1550,8 +1536,6 @@ def _validate_view_rows(
             raise ValueError(
                 f"absent prompt contains requested-category pixels: {row.sample_id}"
             )
-        if row.repeat_count <= 0:
-            raise ValueError(f"view repeat count must be positive: {row.sample_id}")
         if row.route == "patch32":
             if (row.grid_height, row.grid_width) != (8, 8):
                 raise ValueError("Patch32 labels must use an 8x8 grid")
@@ -1607,8 +1591,6 @@ def _validate_view_rows(
                     "NaFlex no-downscale view violates the selected patch cap: "
                     f"{row.sample_id}"
                 )
-        if row.repeat_count != 1:
-            raise ValueError(f"corpus requires equal view weights: {row.sample_id}")
 
 
 def _validate_naflex_recipe(
@@ -2058,7 +2040,8 @@ def _verify_view_schema(
         ValueError: Geometry metadata, view inventory, or a view schema differs.
     """
     geometry_metadata: object = manifest.get("tiled_geometry")
-    if geometry_metadata != _tiled_geometry_metadata():
+    expected_geometry = _tiled_geometry_metadata()
+    if geometry_metadata not in (expected_geometry, {**expected_geometry, "repeat_policy": "equal_tile_weight"}):
         raise ValueError("corpus manifest tiled-geometry metadata mismatch")
     raw_files: object = manifest.get("files")
     if not isinstance(raw_files, list):
@@ -2076,8 +2059,12 @@ def _verify_view_schema(
             view_paths.append(corpus_dir / relative)
     if not view_paths:
         raise ValueError("corpus manifest lacks view Parquet shards")
+    # Accept corpora published before the unused column was removed.
+    previous_schema = VIEW_SCHEMA.insert(
+        VIEW_SCHEMA.get_field_index("positive_cells") + 1, pa.field("repeat_count", pa.int32())
+    )
     for path in view_paths:
-        if pq.ParquetFile(path).schema_arrow != VIEW_SCHEMA:
+        if pq.ParquetFile(path).schema_arrow not in (VIEW_SCHEMA, previous_schema):
             raise ValueError(f"corpus view schema mismatch: {path.relative_to(corpus_dir)}")
 
 
@@ -2100,7 +2087,8 @@ def _verify_geometry_config(manifest: Mapping[str, object]) -> None:
     if manifest.get("config_sha256") != config.digest():
         raise ValueError("corpus configuration digest mismatch")
     expected_native = _native_multiscale_geometry_metadata(config.naflex_patch_cap)
-    if manifest.get("native_multiscale_geometry") != expected_native:
+    previous_native = {**expected_native, "repeat_policy": "equal_view_weight"}
+    if manifest.get("native_multiscale_geometry") not in (expected_native, previous_native):
         raise ValueError("corpus manifest native-multiscale geometry metadata mismatch")
 
 

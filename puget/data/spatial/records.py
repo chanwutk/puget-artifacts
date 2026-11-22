@@ -235,7 +235,6 @@ class ViewRecord:
         requested_category_present (bool): Whether any requested-category
             foreground pixel remains after the view's resize/crop transform.
         positive_cells (int): Number of positive label cells.
-        repeat_count (int): Explicit route-specific training multiplicity.
         resolution_bucket (str | None): NaFlex resize-policy bucket.
         requested_patch_cap (int | None): Requested NaFlex cap.
         selected_patch_cap (int | None): Actual NaFlex cap.
@@ -262,7 +261,6 @@ class ViewRecord:
     labels: tuple[bool, ...]
     requested_category_present: bool
     positive_cells: int
-    repeat_count: int = 1
     resolution_bucket: str | None = None
     requested_patch_cap: int | None = None
     selected_patch_cap: int | None = None

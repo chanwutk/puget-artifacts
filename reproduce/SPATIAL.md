@@ -77,7 +77,7 @@ python -m puget.data.spatial.cli build --search-root "$SEG" \
 
 The spatial corpus builder selects 500,000 train and 50,000 validation prompts and generates
 the downscale and no-downscale NaFlex views. For spatial training, the batch
-preparer joins those views with their prompts and preserves training repeats.
+preparer joins those views with their prompts.
 Create an `image-roots.json` file with the keys `coco`, `cityscapes`, and
 `bdd100k`. Set each value to the absolute path of the folder where you
 extracted that dataset. Pass the file with `--image-roots` so the batch

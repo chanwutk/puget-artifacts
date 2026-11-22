@@ -46,7 +46,7 @@ def json_rows(path):
                 yield json.loads(line)
 
 
-def spatial_inputs(rows, image_roots, split, tokenizer, model, device):
+def spatial_inputs(rows, image_roots, tokenizer, model, device):
     from puget.data.spatial.identity import canonical_rgb, physical_pixel_digest
 
     for row in rows:
@@ -77,8 +77,7 @@ def spatial_inputs(rows, image_roots, split, tokenizer, model, device):
         }
         if batch["target_spatial"].shape != batch["patch_mask"].shape:
             raise ValueError(f"Patch targets differ from the view for {row['sample_id']}")
-        for _ in range(row["repeat_count"] if split == "train" else 1):
-            yield batch
+        yield batch
 
 
 def project_ranges(times, ranges):
@@ -210,7 +209,7 @@ def main():
             rows = spatial_rows(args.corpus, args.split)
             roots = json.loads(args.image_roots.read_text())
             model = load_model().to(device).eval()
-            records = spatial_inputs(rows, roots, args.split, tokenizer, model, device)
+            records = spatial_inputs(rows, roots, tokenizer, model, device)
         else:
             rows = (row for row in json_rows(args.roster) if row["split"] == args.split)
             ranges = accepted_ranges(args.ranges) if args.ranges else {}

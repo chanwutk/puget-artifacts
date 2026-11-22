@@ -2,82 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass
-
 import torch
 from torch.nn import functional as F
-
-
-@dataclass(frozen=True, slots=True)
-class LossMass:
-    """Positive and negative sample-normalized training mass.
-
-    Attributes:
-        positive (float): Repeat-weighted positive fraction mass.
-        negative (float): Repeat-weighted negative fraction mass.
-    """
-
-    positive: float
-    negative: float
-
-    @property
-    def pos_weight(self) -> float:
-        """Return ``negative / positive``.
-
-        Returns:
-            float: Exact positive-class BCE multiplier.
-
-        Raises:
-            ValueError: No positive mass exists.
-        """
-        if self.positive <= 0.0:
-            raise ValueError("zero positive training mass is a dataset-contract error")
-        return self.negative / self.positive
-
-
-def compute_pos_weight(
-    records: Iterable[tuple[torch.Tensor, torch.Tensor, int]],
-) -> LossMass:
-    """Accumulate the route-level sample-normalized class balance.
-
-    Args:
-        records (Iterable[tuple[torch.Tensor, torch.Tensor, int]]): Triples of
-            row-major labels, valid-patch mask, and effective repeat count.
-
-    Returns:
-        LossMass: Positive/negative mass and derived ``pos_weight``.
-
-    Raises:
-        ValueError: Shapes, repeat counts, valid-patch counts, or labels fail
-            the training contract.
-    """
-    positive: float = 0.0
-    negative: float = 0.0
-    seen: int = 0
-    for labels, mask, repeat_count in records:
-        if labels.shape != mask.shape:
-            raise ValueError("labels and mask must have identical shape")
-        if repeat_count <= 0:
-            raise ValueError("repeat_count must be positive")
-        valid_count: int = int(mask.to(dtype=torch.bool).sum().item())
-        if valid_count <= 0:
-            raise ValueError("every training sample must contain a valid patch")
-        valid_labels: torch.Tensor = labels[mask.to(dtype=torch.bool)].to(
-            torch.float64
-        )  # (P_valid,)
-        if bool(((valid_labels != 0.0) & (valid_labels != 1.0)).any().item()):
-            raise ValueError("labels must be binary")
-        positive_fraction: float = float(valid_labels.mean().item())
-        positive += repeat_count * positive_fraction
-        negative += repeat_count * (1.0 - positive_fraction)
-        seen += 1
-    if seen == 0:
-        raise ValueError("cannot compute class balance from zero samples")
-    mass: LossMass = LossMass(positive=positive, negative=negative)
-    # Force early validation of the otherwise-lazy denominator error.
-    _weight: float = mass.pos_weight
-    return mass
 
 
 def masked_bce_per_sample(
