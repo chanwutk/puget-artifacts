@@ -30,8 +30,11 @@ the release checkpoints have their own Hub repositories.
 `PugetPruner` accepts a `TemporalPrunerBatch` of NaFlex input
 patches, masks, native grid shapes, chunked question tokens, and decoded frame
 timestamps. It returns raw scores and validity masks on the two-frame cube grid.
-Use BF16 autocast for GPU scoring, as in the paper. The temporal checkpoints
-require unpadded frames and patches. The paper's sparse Qwen encoder and
+The development loader runs CUDA scoring under BF16 autocast. Build the
+batch on CPU, then call `batch.to("cuda")` to check the patch mask before
+transfer. Temporal scoring requires unpadded frames and patches. The
+spatial-only scorer keeps prompt queries across bounded 512-frame vision
+chunks, matching the original evaluation backend. The paper's sparse Qwen encoder and
 evaluation runner are separate from this package.
 
 The [checkpoint transfer tools](transfers/README.md) convert the existing files
@@ -41,8 +44,12 @@ download and checkpoint conversion are implemented in `transfers/`.
 The core model uses PyTorch attention. The development loader and training CLI
 apply the paper's FlashAttention policy to unmasked calls. Set
 `STOVE_ENFORCE_FA=0` to let PyTorch select the backend for those entry points.
-The training objectives apply activation checkpointing when constructing the
-stage 2 and 3 training modules. The stage 3 pruner wrapper is in
+Stages 2 and 3 apply activation checkpointing to the trainable layers and
+validate unpadded caches in the CPU collator. Stage 2 reads compact text and
+cached frame summaries. Stage 3 reads the frozen vision and text prefixes,
+runs the final two vision blocks before the BF16 boundary, and shares the
+final text states across both paths. CUDA training uses BF16, TF32, and
+fused AdamW. The stage 3 pruner wrapper is in
 `training/_preference.py`.
 
 ## Data preparation

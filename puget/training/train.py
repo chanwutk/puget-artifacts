@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import math
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -37,10 +38,21 @@ class PreparedBatches(Dataset):
         return torch.load(self.paths[index], weights_only=True, map_location="cpu")
 
 
-def _single_batch(items):
+def _single_batch(items, *, stage):
     if len(items) != 1:
         raise ValueError("Expected one prepared batch per Trainer item")
-    return items[0]
+    batch = items[0]
+    masks = {2: ("valid_frame_mask", "text_mask"), 3: ("patch_mask",)}.get(stage, ())
+    for name in masks:
+        mask = batch[name]
+        if mask.device.type != "cpu" or mask.dtype != torch.bool or not bool(mask.all()):
+            raise ValueError(f"Stage {stage} requires an all-valid CPU {name}")
+    if stage in (2, 3) and (batch["timestamps"].ndim != 2
+                            or batch["timestamps"].shape[0] != 1
+                            or batch["timestamps"].shape[1] < 2
+                            or batch["timestamps"].shape[1] % 2):
+        raise ValueError(f"Stage {stage} requires one video with complete frame pairs")
+    return batch
 
 
 class _SpatialBatchModule(SpatialTrainingModule):
@@ -94,6 +106,11 @@ class _PreparedTrainer(Trainer):
         outputs = model(**inputs)
         return (outputs["loss"], outputs) if return_outputs else outputs["loss"]
 
+    def log(self, logs, start_time=None):
+        if "loss" in logs and isinstance(self.model, TrainingModule):
+            logs = {**logs, **self.model.step_metrics()}
+        super().log(logs, start_time)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -115,17 +132,18 @@ def main():
     module, groups, lr, epochs, warmup, schedule = build_training(
         args.stage, spatial_weight=args.spatial_pos_weight, temporal_weight=args.temporal_pos_weight,
         initial=args.initial)
+    use_cuda = torch.cuda.is_available()
     settings = TrainingArguments(
         output_dir=str(args.output), per_device_train_batch_size=1,
         gradient_accumulation_steps=args.gradient_accumulation, num_train_epochs=epochs,
         max_steps=args.max_steps, learning_rate=lr, warmup_ratio=warmup, lr_scheduler_type=schedule,
-        bf16=torch.cuda.is_available(), tf32=True if torch.cuda.is_available() else None,
+        use_cpu=not use_cuda, bf16=use_cuda or args.stage != 1, tf32=True if use_cuda else None,
         max_grad_norm=1.0, save_strategy="epoch", report_to="none", remove_unused_columns=False,
         ddp_find_unused_parameters=False,
     )
-    optimizer = torch.optim.AdamW(groups, lr=lr, fused=torch.cuda.is_available())
+    optimizer = torch.optim.AdamW(groups, lr=lr, fused=use_cuda)
     trainer = _PreparedTrainer(model=module, args=settings, train_dataset=batches,
-                               data_collator=_single_batch, optimizers=(optimizer, None))
+                               data_collator=partial(_single_batch, stage=args.stage), optimizers=(optimizer, None))
     # These objectives normalize by sample, and do not consume HF item counts.
     trainer.model_accepts_loss_kwargs = False
     with flash_attention():
