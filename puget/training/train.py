@@ -10,7 +10,7 @@ import torch
 from torch.utils.data import Dataset
 from transformers import Trainer, TrainingArguments, set_seed
 
-from puget.model._preference import SpatialTemporalPruner
+from ._preference import SpatialTemporalPruner
 from puget.model.common._types import TextFeatures, VisionFeatures
 from puget.model.spatial._model import build_head
 from puget.model.temporal._only import TemporalOnlyPruner

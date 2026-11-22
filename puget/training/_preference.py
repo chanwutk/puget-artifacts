@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from typing import cast
 
 import torch
-from .spatial._adapter import SpatialCore
-from .common._video import (
+from ..model.spatial._adapter import SpatialCore
+from ..model.common._video import (
     _compact_text,
     frame_timing,
     pool_patch_logits,
@@ -21,8 +21,8 @@ from .common._video import (
     SpatialEncoding,
     TemporalPrunerBatch,
 )
-from ._branches import PugetBranches
-from ._inference import probability_product_logits
+from ..model._branches import PugetBranches
+from ..model._inference import probability_product_logits
 from torch import nn
 
 

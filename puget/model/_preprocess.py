@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from ..common._types import NaFlexVisionInputs
+from .common._types import NaFlexVisionInputs
 
 
 def chunk_content_tokens(

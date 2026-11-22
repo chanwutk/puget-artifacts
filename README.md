@@ -14,7 +14,7 @@ pip install -e .
 
 The pruner architecture lives in `puget.model`. Its SigLIP encoders are in
 `towers/_vision.py` and `towers/_text.py`, the scoring paths are in `spatial` and `temporal`, and shared prompt
-attention and tensor contracts are in `common`. Input preprocessing is in `utils`. All three checkpoints use the same spatial path. The first trains and runs only that path. The second trains the temporal path with the spatial path frozen, and the third fine-tunes both. During joint inference, Puget averages each branch's logits across a pair of adjacent frames, then multiplies the spatial and temporal probabilities. The paths have
+attention and tensor contracts are in `common`. Input preprocessing is in `model/_preprocess.py`. All three checkpoints use the same spatial path. The first trains and runs only that path. The second trains the temporal path with the spatial path frozen, and the third fine-tunes both. During joint inference, Puget averages each branch's logits across a pair of adjacent frames, then multiplies the spatial and temporal probabilities. The paths have
 separate scoring heads. The temporal path reads spatial frame summaries.
 
 | Stage | Checkpoint |
@@ -42,7 +42,8 @@ The core model uses PyTorch attention. The development loader and training CLI
 apply the paper's FlashAttention policy to unmasked calls. Set
 `STOVE_ENFORCE_FA=0` to let PyTorch select the backend for those entry points.
 The training objectives apply activation checkpointing when constructing the
-stage 2 and 3 training modules.
+stage 2 and 3 training modules. The stage 3 pruner wrapper is in
+`training/_preference.py`.
 
 ## Data preparation
 
