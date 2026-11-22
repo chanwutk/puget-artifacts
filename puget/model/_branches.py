@@ -172,14 +172,30 @@ class PugetBranches(nn.Module):
             With finish_spatial=False, returned refined patches are the final
             cross-attention states, not scorer-ready spatial states.
         """
+        encoding, text = self.encode_tower_outputs(batch)
+        return self.summarize_tower_outputs(
+            batch, encoding, text, finish_spatial=finish_spatial
+        )
+
+    @torch.no_grad()
+    def encode_tower_outputs(self, batch: TemporalPrunerBatch) -> tuple[SpatialEncoding, EncodedText]:
+        """Run the complete frozen vision and text towers once."""
+        encoding = self.adapter.encode_vision(batch)
+        text = self.adapter.encode_text(batch)
+        if self.temporal_prompt is not None:
+            text = EncodedText(
+                self.text_tail(text.hidden, text.attention_mask).detach(),
+                text.attention_mask,
+            )
+        return encoding, text
+
+    def summarize_tower_outputs(
+        self, batch: TemporalPrunerBatch, encoding: SpatialEncoding, text: EncodedText,
+        *, finish_spatial: bool,
+    ) -> tuple[SpatialEncoding, tuple[torch.Tensor, ...], EncodedText]:
+        """Compute the frozen spatial taps from complete tower outputs."""
         with torch.no_grad():
-            encoding: SpatialEncoding = self.adapter.encode_vision(batch)
-            text = self.adapter.encode_text(batch)
             if self.temporal_prompt is not None:
-                text = EncodedText(
-                    self.text_tail(text.hidden, text.attention_mask).detach(),
-                    text.attention_mask,
-                )
                 text = EncodedText(
                     text.hidden, text.attention_mask, compact_hidden=_compact_text(text)
                 )

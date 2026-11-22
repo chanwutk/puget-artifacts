@@ -13,7 +13,7 @@ from ._preference import SpatialTemporalOutput, SpatialTemporalPruner
 from puget.model.spatial._layers import PrunerHead
 from puget.model.common._types import QueryStates, TextFeatures, VisionFeatures
 from puget.model.temporal._only import TemporalFrameOutput, TemporalOnlyPruner
-from puget.model.common._video import TemporalPrunerBatch
+from puget.model.common._video import EncodedText, SpatialEncoding, TemporalPrunerBatch
 
 from ._checkpointing import _checkpoint_bound_method, _checkpoint_module
 from .spatial_loss import masked_bce_per_sample
@@ -108,33 +108,43 @@ class TemporalTrainingModule(nn.Module):
                 _checkpoint_module(block)
 
     def forward(self, **inputs: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Supervise exact sampled frames, not selected-mask or OR-pooled cube labels.
-
-        Args:
-            **inputs (torch.Tensor): Cached model tensors and target_frame_muse.
-        Returns:
-            dict[str, torch.Tensor]: Scalar temporal loss for HF Trainer.
-        Requirements:
-            The CPU data adapter supplies original Muse targets (B,F), matching
-            sampled timestamps. Every sample has a valid frame. Device placement,
-            no-padding cache geometry and binary targets are caller-owned.
-        """
-        output: TemporalFrameOutput = self.model(
-            TemporalPrunerBatch(
-                vision_inputs=inputs["vision"],
-                text_inputs=inputs["text"],
-                patch_mask=inputs["patch_mask"],
-                frame_timestamps=inputs["timestamps"],
-                text_attention_mask=inputs["text_mask"],
-            )
+        batch = TemporalPrunerBatch(
+            vision_inputs=inputs["vision"],
+            text_inputs=inputs["text"],
+            patch_mask=inputs["patch_mask"],
+            frame_timestamps=inputs["timestamps"],
+            spatial_shapes=inputs.get("spatial_shapes"),
+            text_attention_mask=inputs["text_mask"],
+            all_patches_valid=True,
         )
-        loss: torch.Tensor = sample_normalized_weighted_bce(  # ()
-            output.temporal_logits,
-            inputs["target_frame_muse"],
-            output.valid_frame_mask,
+        return self._loss(self.model(batch), inputs["target_frame_muse"])
+
+    def _loss(self, output, targets):
+        loss = sample_normalized_weighted_bce(
+            output.temporal_logits, targets, output.valid_frame_mask,
             pos_weight=self.pos_weight,
         ).mean()
         return {"loss": loss}
+
+
+class TowerCachedTemporalTrainingModule(TemporalTrainingModule):
+    """Reuse complete vision and text features and compute the spatial taps live."""
+
+    def forward(self, **inputs: torch.Tensor) -> dict[str, torch.Tensor]:
+        vision, text = inputs["vision"], inputs["text"]
+        batch = TemporalPrunerBatch(
+            vision, text, inputs["patch_mask"], inputs["timestamps"],
+            text_attention_mask=inputs["text_mask"], all_patches_valid=True,
+        )
+        _, summaries, _ = self.model.source.summarize_tower_outputs(
+            batch, SpatialEncoding(vision, vision), EncodedText(text, inputs["text_mask"]),
+            finish_spatial=False,
+        )
+        output = self.model.forward_summaries(
+            torch.stack(summaries, dim=1), text, inputs["timestamps"],
+            inputs["valid_frame_mask"], inputs["text_mask"],
+        )
+        return self._loss(output, inputs["target_frame_muse"])
 
 
 class CachedTemporalTrainingModule(TemporalTrainingModule):
@@ -163,13 +173,7 @@ class CachedTemporalTrainingModule(TemporalTrainingModule):
             inputs["valid_frame_mask"],
             inputs["text_mask"],
         )
-        loss: torch.Tensor = sample_normalized_weighted_bce(  # ()
-            output.temporal_logits,
-            inputs["target_frame_muse"],
-            output.valid_frame_mask,
-            pos_weight=self.pos_weight,
-        ).mean()
-        return {"loss": loss}
+        return self._loss(output, inputs["target_frame_muse"])
 
 
 def collate_summaries(
