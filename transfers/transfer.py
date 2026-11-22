@@ -7,16 +7,13 @@ import hashlib
 import json
 from pathlib import Path
 
-import torch
 from huggingface_hub import CommitOperationAdd, HfApi
 from safetensors.torch import load_file, save_file
 
-from puget.weights import (
-    DEPLOYMENT_SHA256, DISCARDED_TENSORS, REPOS, REVISIONS, TRANSFER_FORMAT,
-    checkpoint_directory, verified_file,
-)
+from puget.weights import REPOS, TRANSFER_FORMAT, verified_file
 
 from .equivalence import assert_bit_equal, check_scores
+from .original import REVISIONS, original_checkpoint_directory, read_original_state, retained_tensors
 
 BRANCH = "artifacts-v1"
 
@@ -56,20 +53,8 @@ def publish(name, clean):
 
 
 def convert(name, source, output, expr, device, source_sha256=None):
-    if name == "spatial":
-        config = json.loads((source / "config.json").read_text())
-        path = verified_file(source / "policy.pt", config["policy_sha256"])
-        original = torch.load(path, map_location="cpu", weights_only=True)
-    else:
-        path = verified_file(source / "model.safetensors",
-                             source_sha256 or DEPLOYMENT_SHA256[name])
-        saved = load_file(path, device="cpu")
-        prefix = "model.source." if source_sha256 else "model."
-        if not saved or any(not name.startswith(prefix) for name in saved):
-            raise ValueError(f"Original weights require the {prefix} key prefix")
-        original = {key.removeprefix(prefix): value for key, value in saved.items()}
-
-    kept = {key: tensor for key, tensor in original.items() if key not in DISCARDED_TENSORS}
+    original, path = read_original_state(name, source, source_sha256)
+    kept = retained_tensors(original)
     clean = output / "cleaned"
     clean.mkdir(parents=True, exist_ok=False)
     result = clean / "model.safetensors"
@@ -102,7 +87,7 @@ def main():
     args = parser.parse_args()
     if args.source_sha256 and (args.name == "spatial" or not args.source):
         parser.error("--source-sha256 requires a local native temporal checkpoint")
-    source = checkpoint_directory(args.name, local_dir=args.source)
+    source = args.source or original_checkpoint_directory(args.name)
     clean = convert(args.name, source, args.output, args.expr.resolve(), args.device,
                     args.source_sha256)
     if args.publish:

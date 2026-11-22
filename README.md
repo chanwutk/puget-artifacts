@@ -41,7 +41,8 @@ require unpadded frames and patches. The paper's sparse Qwen encoder and
 evaluation runner are separate from this package.
 
 The [checkpoint transfer tools](transfers/README.md) convert the existing files
-and compare the converted model against the original scorer.
+and compare the converted model against the original scorer. Original Hub
+download and checkpoint conversion are implemented in `transfers/`.
 
 The core model uses PyTorch attention. The checkpoint loader and training CLI
 apply the paper's FlashAttention policy to unmasked calls. Set

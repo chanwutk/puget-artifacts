@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["puget*"]
+include = ["puget*", "transfers"]
 
 [tool.setuptools.package-data]
 "puget.data" = ["muse_prompts/*.md"]

@@ -11,7 +11,6 @@ from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
 
 from ._pretrained import load_model, load_tokenizer
-from .model.common._design import BASE_REVISION, SO400M_REVISION
 from .model.common._video import SpatialEncoding, TemporalPrunerBatch
 from .model.spatial._adapter import (
     SpatialScoreHead, NaFlexSpatialAdapter, _split_text_encoder,
@@ -25,19 +24,10 @@ REPOS = {
     "temporal": "puget/temporal",
     "temporal-pft": "puget/temporal-pft",
 }
-REVISIONS = {
-    "spatial": "a15858c169669101fcdb5fdb6161a39b833e8a90",
-    "temporal": "a75e655fa9a95f951b530bb8f0bd0632ad05f34b",
-    "temporal-pft": "485f8e35fd95e5921433ee467617cfb114962291",
-}
 TRANSFER_REVISIONS = {
     "spatial": "b2fcbf8c2185b750638a1587863904fb5c82b99f",
     "temporal": "09795cf42c6e4e3ef1945d5f714192325846c952",
     "temporal-pft": "cd4c59610e3bc83c213462654ce1a3ec49b3d817",
-}
-DEPLOYMENT_SHA256 = {
-    "temporal": "dc23007a7f96c53d4ce7dcc0846b115874181e984b8bb6cc37a19edb20ca4029",
-    "temporal-pft": "924858d72f484f6057cb5234edf4e5de51f428b70bc1cbd7831029d6102b7812",
 }
 
 
@@ -48,11 +38,12 @@ def checkpoint_directory(name: str, *, revision: str | None = None,
         raise ValueError(f"Unknown checkpoint: {name}")
     if local_dir is not None:
         return Path(local_dir)
-    chosen_revision = revision or REVISIONS[name]
-    patterns = ["cleaned/*"] if chosen_revision in (*TRANSFER_REVISIONS.values(), "artifacts-v1") else [
-        "config.json", "policy.pt", "model.safetensors", "cleaned/*",
-    ]
-    return Path(snapshot_download(REPOS[name], revision=chosen_revision, allow_patterns=patterns))
+    if revision in (*TRANSFER_REVISIONS.values(), "artifacts-v1"):
+        return Path(snapshot_download(REPOS[name], revision=revision, allow_patterns=["cleaned/*"]))
+
+    from transfers.original import original_checkpoint_directory
+
+    return original_checkpoint_directory(name, revision=revision)
 
 
 def verified_file(path: Path, digest: str) -> Path:
@@ -98,27 +89,20 @@ def _restore_spatial_head(model, state):
 
 
 def load_spatial(directory: Path):
-    """Restore the published spatial-pretraining head onto the pinned public towers."""
+    """Restore the spatial-pretraining head onto the pinned public towers."""
     clean = directory / "cleaned"
     if (clean / "config.json").is_file():
-        model = load_model()
-        _restore_spatial_head(model, read_transferred("spatial", clean))
-        return model
-    config = json.loads((directory / "config.json").read_text())
-    if (config.get("stage"), config.get("epoch")) != (1, 13):
-        raise ValueError("Expected the published spatial Stage 1 epoch 13 checkpoint")
-    if (config["vision_revision"], config["text_revision"]) != (BASE_REVISION, SO400M_REVISION):
-        raise ValueError("The spatial tower revisions differ from the paper")
-    policy = verified_file(directory / "policy.pt", config["policy_sha256"])
+        state = read_transferred("spatial", clean)
+    else:
+        from transfers.original import read_original_state
+
+        state, _ = read_original_state("spatial", directory)
     model = load_model()
-    _restore_spatial_head(model, torch.load(policy, map_location="cpu", weights_only=True))
+    _restore_spatial_head(model, state)
     return model
 
 
 TRANSFER_FORMAT = "puget-pruner-v1"
-DISCARDED_TENSORS = frozenset({
-    "temporal_norm.weight", "temporal_norm.bias", "temporal_projection.weight",
-})
 FROZEN_VISION = "adapter.vision_encoder."
 FROZEN_TEXT = "adapter.text_encoder."
 
@@ -128,14 +112,6 @@ def read_transferred(name: str, directory: Path):
     if config.get("format") != TRANSFER_FORMAT or config.get("checkpoint") != name:
         raise ValueError("Transfer metadata does not match the requested Puget checkpoint")
     return load_file(verified_file(directory / "model.safetensors", config["sha256"]), device="cpu")
-
-
-def active_temporal_tensors(path: Path, prefix: str):
-    raw = load_file(path, device="cpu")
-    if not raw or any(not key.startswith(prefix) for key in raw):
-        raise ValueError(f"Expected all checkpoint keys to start with {prefix}")
-    state = {key.removeprefix(prefix): tensor for key, tensor in raw.items()}
-    return {key: value for key, value in state.items() if key not in DISCARDED_TENSORS}
 
 
 def load_temporal_overlay(model, state):
@@ -158,8 +134,10 @@ def load_temporal_source(name: str, directory: Path) -> PugetBranches:
     if (clean / "config.json").is_file():
         state = read_transferred(name, clean)
     else:
-        path = verified_file(directory / "model.safetensors", DEPLOYMENT_SHA256[name])
-        state = active_temporal_tensors(path, "model.")
+        from transfers.original import retained_tensors, read_original_state
+
+        original, _ = read_original_state(name, directory)
+        state = retained_tensors(original)
     model = build_source(load_model())
     load_temporal_overlay(model, state)
     return model

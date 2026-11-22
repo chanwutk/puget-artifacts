@@ -57,7 +57,8 @@ puget/training/optimizer.py	exprs/M6.3.4_relevance_training/m634/optimizer.py
 puget/training/spatial_loss.py	exprs/M4.1_pruner_pretrain/m41/loss.py
 puget/training/steps.py	M4.1 m41/stages.py; M6.11/train.py; M6.13/train.py (training modules)
 puget/training/video_loss.py	exprs/M6.3.4_relevance_training/m634/loss.py
-puget/weights.py	eval/models/multires/backends/m63/backend.py; M4.9/M6.11 HF export formats
+puget/weights.py	eval/models/multires/backends/m63/backend.py
+transfers/original.py	M4.9/M6.11 HF export formats
 puget/data/muse_prompts/localize.md	exprs/M6.2_temporal_relevance_data/prompts_v2/localize.md
 puget/data/muse_prompts/repair_timestamp.md	exprs/M6.2_temporal_relevance_data/prompts_v2/repair_timestamp.md
 puget/data/muse_prompts/localize_timestamp.md	exprs/M6.2_temporal_relevance_data/prompts_v2/localize_timestamp.md
