@@ -192,7 +192,7 @@ def main():
     parser.add_argument("mode", choices=("spatial", "raw", "preference"))
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--corpus", type=Path, help="Spatial corpus built with the data CLI")
-    source.add_argument("--roster", type=Path, help="Portable JSONL of selected rows")
+    source.add_argument("--roster", type=Path, help="Portable JSONL of selected video rows")
     parser.add_argument("--image-roots", type=Path, help="Spatial image root mapping")
     parser.add_argument("--ranges", type=Path, help="Pinned temporal range snapshot")
     parser.add_argument("--split", choices=("train", "validation"), required=True)
@@ -200,19 +200,19 @@ def main():
     args = parser.parse_args()
     if args.corpus and args.mode != "spatial":
         parser.error("--corpus applies to spatial inputs")
-    if args.mode == "spatial" and not args.image_roots:
-        parser.error("Spatial inputs require --image-roots")
+    if args.mode == "spatial" and (args.corpus is None or args.image_roots is None):
+        parser.error("Spatial inputs require --corpus and --image-roots")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    rows = (spatial_rows(args.corpus, args.split) if args.corpus
-            else (row for row in json_rows(args.roster) if row["split"] == args.split))
     tokenizer = load_tokenizer()
     autocast = torch.autocast("cuda", dtype=torch.bfloat16) if device.type == "cuda" else nullcontext()
     with torch.inference_mode(), flash_attention(), autocast:
         if args.mode == "spatial":
+            rows = spatial_rows(args.corpus, args.split)
             roots = json.loads(args.image_roots.read_text())
             model = load_model().to(device).eval()
             records = spatial_inputs(rows, roots, args.split, tokenizer, model, device)
         else:
+            rows = (row for row in json_rows(args.roster) if row["split"] == args.split)
             ranges = accepted_ranges(args.ranges) if args.ranges else {}
             if args.mode == "preference":
                 model = load_model()

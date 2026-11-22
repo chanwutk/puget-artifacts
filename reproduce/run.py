@@ -34,7 +34,6 @@ def download(kind, output, repo=None, revision=None):
         "ranges": ["manifest.json", "data/*.parquet"],
         "llava-qa": ["**/*.json", "**/*.jsonl"],
         "videomarathon-qa": ["data/train-00000-of-00001.parquet"],
-        "spatial-roster": ["manifest.json", "**/*.jsonl"],
         "temporal-roster": ["manifest.json", "**/*.jsonl"],
     }
     return snapshot_download(repo, repo_type="dataset", revision=revision,
@@ -45,7 +44,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     hub = commands.add_parser("download", help="Download a fixed dataset or archived roster")
-    hub.add_argument("kind", choices=(*HUB, "spatial-roster", "temporal-roster"))
+    hub.add_argument("kind", choices=(*HUB, "temporal-roster"))
     hub.add_argument("output", type=Path)
     hub.add_argument("--repo")
     hub.add_argument("--revision")

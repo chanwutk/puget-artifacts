@@ -78,24 +78,17 @@ python -m puget.data.spatial.cli build --search-root "$SEG" \
 The spatial corpus builder selects 500,000 train and 50,000 validation prompts and generates
 the downscale and no-downscale NaFlex views. For spatial training, the batch
 preparer joins those views with their prompts and preserves training repeats.
-Give it a JSON map from the corpus's `image_root_key` values to absolute
-directories containing the source RGB files. It checks each decoded RGB
-against the corpus image identity.
+Create an `image-roots.json` file with the keys `coco`, `cityscapes`, and
+`bdd100k`. Set each value to the absolute path of the folder where you
+extracted that dataset. Pass the file with `--image-roots` so the batch
+preparer can find the images and check that their pixels match the images
+used to generate the patch labels.
 
 To change corpus generation settings, pass `--config /path/to/corpus.json`
 to the builder. For example, `{"train_prompts": 10000, "val_prompts": 1000}`
 changes the roster size. See [BuildConfig](../puget/data/spatial/config.py) for
 the defaults and supported fields. Use a fresh output directory for a changed
 configuration.
-
-For a corpus published with an earlier manifest, rebuild into a fresh output
-directory or use its portable roster.
-
-If you have an archived spatial roster, supply its portable JSONL with
-`--roster` in place of `--corpus`. Each record contains the joined corpus view,
-its `split` (`train` or `validation`), and the prompt's `image_root_key`,
-`image_relative_path`, and `prompt_text`. Keep the reconstructed patch targets
-in `labels` and the training multiplicity in `repeat_count`.
 
 ```bash
 IMAGE_ROOTS=/path/to/image-roots.json
