@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,8 +14,9 @@ import pyarrow.parquet as pq
 import torch
 from safetensors.torch import load_file, save_file
 
-from reproduce.batches import project_ranges
+from reproduce.batches import project_ranges, video_inputs
 from reproduce.export import best_checkpoint, export_checkpoint
+from reproduce.media import complete_roster, fitted_grid
 from reproduce.preferences import first_stable, temporal_masks
 from reproduce.run import digest
 from reproduce.roster import spatial_questions, split_questions, temporal_questions
@@ -127,6 +129,78 @@ class ReproductionTest(unittest.TestCase):
             self.assertEqual(splits["localized"], splits["subset-same-00000-00"])
             self.assertEqual(set(splits.values()), {"train", "validation"})
 
+    def test_selected_roster_stages_both_sources_for_training(self):
+        class Reader:
+            shape = (64, 96, 3)
+
+            def __len__(self):
+                return 5
+
+            def __getitem__(self, index):
+                return self
+
+            def get_frame_timestamp(self, indices):
+                return [(3 + index / 2, 3.5 + index / 2) for index in indices]
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            qa = root / "subset"
+            qa.mkdir()
+            source_file = qa / "source_mc_qa.json"
+            source_file.write_text(json.dumps([{
+                "id": "llava", "video": "llava.mp4",
+                "conversations": [
+                    {"from": "human", "value": "<image> Where is it?\nA. Here\nB. There"},
+                    {"from": "gpt", "value": "A."},
+                ],
+            }]))
+            marathon = root / "marathon.parquet"
+            pq.write_table(pa.Table.from_pylist([{
+                "id": "marathon", "video": "marathon.mp4",
+                "question": "When does it move? Options:\nA. Now\nB. Later", "answer": "B.",
+            }]), marathon)
+            ranges = [{"start_seconds": 0.1, "end_seconds": 0.4}]
+            selected = [
+                {"dataset": "llava_video_178k", "sample_id": "llava", "split": "train",
+                 "source_record_id": "llava", "source_record_index": 0,
+                 "source_file": "subset/source_mc_qa.json", "video_id": "llava.mp4", "localized": False},
+                {"dataset": "videomarathon", "sample_id": "marathon", "split": "validation",
+                 "source_record_id": "marathon", "video_id": "marathon.mp4", "localized": True, "ranges": ranges},
+            ]
+            for row in selected:
+                (root / row["video_id"]).touch()
+            decord = SimpleNamespace(VideoReader=lambda *args, **kwargs: Reader(), cpu=lambda _: None)
+            with patch.dict(sys.modules, {"decord": decord}):
+                roster = list(complete_roster(
+                    selected, llava_qa=root, videomarathon_qa=marathon,
+                    llava_videos=root, videomarathon_videos=root,
+                ))
+            self.assertEqual([row["split"] for row in roster], ["train", "validation"])
+            self.assertEqual([row["answer"] for row in roster], ["A", "B"])
+            self.assertEqual(roster[1]["ranges"], ranges)
+            self.assertEqual(roster[1]["frame_indices"], [0, 1, 2, 4])
+            self.assertEqual(roster[1]["timestamps"], [0., .5, 1., 2.])
+            self.assertEqual(roster[1]["grid"], (2, 3))
+            self.assertEqual(Path(roster[1]["video"]), root.resolve() / "marathon.mp4")
+            frames = np.zeros((4, 64, 96, 3), dtype=np.uint8)
+            tokenized = (torch.zeros((1, 64), dtype=torch.long), torch.ones((1, 64), dtype=torch.bool))
+            with patch("reproduce.batches.tokenize_prompt", return_value=tokenized):
+                batch = video_inputs(roster[1], None, {}, torch.device("cpu"), frames=frames)
+            self.assertEqual(batch["target_frame_muse"].tolist(), [[True, True, False, False]])
+            h, w = fitted_grid(1440, 2560, 512)
+            self.assertLessEqual(256 * (h * w + ((h + 7) // 8) * ((w + 7) // 8)), 249_036)
+
+    def test_distill_training_roster_keeps_only_fresh_acceptances_and_replay(self):
+        replay = {"sample_id": "replay", "localized": False, "split": "validation"}
+        included = {"sample_id": "accepted", "localized": True, "split": "train"}
+        dropped = {"sample_id": "rejected", "localized": True, "split": "train",
+                   "training_label": "accepted"}
+        result = {**included, "outcome": "accepted", "ranges": [{"start_seconds": 0.5, "end_seconds": 1.0}]}
+        with patch.object(temporal_data, "distill", side_effect=[result, {**dropped, "outcome": "rejected"}]) as distill:
+            records = list(temporal_data.distill_rows([replay, included, dropped], None, None, accepted_only=True))
+        self.assertEqual(records, [replay, result])
+        self.assertEqual([call.args[0] for call in distill.call_args_list], [included, dropped])
+
     def test_route_replay_keeps_anchors_and_checks_question(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -204,11 +278,16 @@ class ReproductionTest(unittest.TestCase):
             )
             info = VideoInfo(10., 64, 64, "2/1")
             row = {"sample_id": "one", "video": "/unused.mp4", "question": "Where is the ball?",
-                   "choices": {"A": "Here", "B": "There"}, "answer": "A",
-                   "route": {"category": "relative_segment", "subtype": "middle"}}
-            with patch.object(temporal_data, "canonicalize_video", return_value=(root / "dense.mp4", "", info)), \
-                 patch.object(temporal_data, "render_mask", return_value=("masked", info)):
+                   "choices": {"A": "Here", "B": "There"}, "answer": "A"}
+            route = {"category": "relative_segment", "subtype": "middle", "evidence": [], "timestamp_anchors": []}
+            with (
+                patch.object(temporal_data, "classify", return_value={**row, **route}) as classify_row,
+                patch.object(temporal_data, "canonicalize_video", return_value=(root / "dense.mp4", "", info)),
+                patch.object(temporal_data, "render_mask", return_value=("masked", info)),
+            ):
                 label = temporal_data.distill(row, load_prompts(temporal_data.PROMPTS), client, root)
+            classify_row.assert_called_once_with(row, client)
+            self.assertEqual(label["route"], route)
             self.assertEqual(label["training_ranges"], intervals)
             self.assertEqual(deletes, uploads[::-1])
 

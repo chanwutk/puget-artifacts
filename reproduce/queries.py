@@ -26,6 +26,20 @@ def llava_rows(root, media):
         }
 
 
+def marathon_question(text, answer):
+    stem, _, options = text.partition("Options:")
+    choices = {}
+    for line in options.strip().splitlines():
+        match = re.fullmatch(r"([A-Fa-f])\.\s*(.+)", line.strip())
+        if match:
+            choices[match[1].upper()] = match[2].strip()
+    label = answer.strip()[:1].upper()
+    if len(choices) < 2 or label not in choices:
+        return None
+    question = "\n".join([stem.strip(), *(f"{key}. {value}" for key, value in sorted(choices.items()))])
+    return {"question": question, "question_with_choices": question, "choices": choices, "answer": label}
+
+
 def video_marathon_rows(parquet, media):
     import duckdb
 
@@ -37,7 +51,7 @@ def video_marathon_rows(parquet, media):
     for sample, video, text, answer in records:
         if video not in media:
             continue
-        stem, _, options = text.partition("Options:")
+        stem, _, _ = text.partition("Options:")
         if re.search(r"\d{1,2}:\d{2}", stem):
             kind = "timestamp"
         elif re.search(r"first|last|final|beginning|start|end|opening|middle|halfway", stem, re.I):
@@ -46,20 +60,12 @@ def video_marathon_rows(parquet, media):
             kind = "anchored"
         else:
             continue
-        choices = {}
-        for line in options.strip().splitlines():
-            match = re.fullmatch(r"([A-Fa-f])\.\s*(.+)", line.strip())
-            if match:
-                choices[match[1].upper()] = match[2].strip()
-        label = answer.strip()[:1].upper()
-        if len(choices) < 2 or label not in choices:
-            continue
-        question = "\n".join([stem.strip(), *(f"{key}. {value}" for key, value in sorted(choices.items()))])
-        yield {
-            **media[video], "dataset": "videomarathon", "video_id": video, "sample_id": sample,
-            "question": question, "question_with_choices": question, "choices": choices,
-            "answer": label, "kind": kind,
-        }
+        question = marathon_question(text, answer)
+        if question is not None:
+            yield {
+                **media[video], **question, "dataset": "videomarathon",
+                "video_id": video, "sample_id": sample, "kind": kind,
+            }
 
 
 def main():

@@ -27,50 +27,46 @@ python -m reproduce.roster --ranges "$WORK/ranges" --categories "$WORK/categorie
   --llava-qa "$WORK/llava-qa" --output "$WORK/selected-video-questions.jsonl"
 ```
 
-The builder uses the 49,704 accepted video-dependent range rows and fills
-the paper's combined question count with 29,569 LLaVA replay questions.
-It takes `other_temporal` first and hash-ranks the remaining replay
-candidates. Pass `--spatial-count` to supply a different replay count.
-The split groups questions by video identity and targets 4,475 validation
-questions.
-
-This is a fresh reconstruction. The core snapshot omits the old Qwen
-filtering, benchmark exclusions, frame clocks, and VideoMarathon route
-categories. The reconstruction uses range targets for every accepted
-VideoMarathon row, including 157 that had nonlocalized routes.
-
 ## Stage videos
 
-Use your train and validation roster to download the selected videos from
-LLaVA-Video-178K and VideoMarathon. To use the reconstructed membership,
-join it with the source question text and add frame metadata from the
-local videos before preparing training batches.
+Place the local LLaVA-Video-178K and VideoMarathon videos under the two
+roots below, using the relative paths in the selected roster's `video_id`
+field. The staging command keeps the selected questions and splits and adds
+question text, local video paths, and sampled frame indices and timestamps.
 
 ```bash
 # Install Decord for video decoding.
 pip install -e '.[video]'
-# Point to the roster of selected questions and frames.
-VIDEO_ROSTER=/path/to/selected-video-roster.jsonl
-# Download the referenced videos and write the roster with local video paths.
-python -m reproduce.media --roster "$VIDEO_ROSTER" --media "$WORK/videos" \
-  --output "$WORK/video-roster.jsonl"
+# Download the pinned VideoMarathon question files.
+python -m reproduce.run download videomarathon-qa "$WORK/videomarathon-qa"
+# Set the root of the extracted LLaVA-Video-178K videos.
+LLAVA_VIDEOS=/path/to/llava-videos
+# Set the root of the VideoMarathon videos.
+VIDEOMARATHON_VIDEOS=/path/to/videomarathon-videos
+# Add question text and frame metadata to the selected roster.
+python -m reproduce.media --roster "$WORK/selected-video-questions.jsonl" \
+  --llava-qa "$WORK/llava-qa" --llava-videos "$LLAVA_VIDEOS" \
+  --videomarathon-qa "$WORK/videomarathon-qa/data/train-00000-of-00001.parquet" \
+  --videomarathon-videos "$VIDEOMARATHON_VIDEOS" --output "$WORK/video-roster.jsonl"
+# Use the roster with the published Muse ranges for training.
+VIDEO_ROSTER="$WORK/video-roster.jsonl"
 ```
 
-Each roster entry needs `sample_id` matching the label record, `split`
-(`train` or `validation`), `question`, `frame_indices`, `timestamps` in
-seconds, and `grid` as `[height, width]` in patches. Use complete frame
-pairs. Set `source.repo` to `lmms-lab/LLaVA-Video-178K` or
-`GarrickAI/VideoMarathon` and `source.file` to the path in that repository.
-For an archived video, set `source.member` to its path inside the tar.
-Use a local `video` path for clips sourced separately, including VideoMarathon
-clips outside that repository. Keep each physical video in one split. Set
-`localized: false` for replay examples that use all-positive frame targets.
+## Optional Muse distillation
 
-If you generate your own Muse labels, put each question's accepted intervals
-in the corresponding entry of `$WORK/video-roster.jsonl` under `ranges` as
-a list of objects with `start_seconds` and `end_seconds`. Batch preparation
-uses inline ranges when present. Omit `--ranges "$WORK/ranges"` if you
-supply all localized labels this way.
+With a Muse API key, `ffmpeg`, and `ffprobe`, you can generate fresh ranges
+for the selected questions. The resulting roster keeps accepted
+distillations and spatial replay rows in their assigned splits.
+
+```bash
+# Point to the file containing the Muse API key.
+MUSE_KEY_FILE=/path/to/muse-api-key.txt
+# Distill and verify fresh evidence ranges on the selected local videos.
+python -m reproduce.temporal_data distill --input "$WORK/video-roster.jsonl" \
+  --api-key-file "$MUSE_KEY_FILE" --accepted-only --output "$WORK/muse-video-roster.jsonl"
+# Use the roster with the newly accepted ranges for training.
+VIDEO_ROSTER="$WORK/muse-video-roster.jsonl"
+```
 
 ## Cache and train
 
@@ -78,8 +74,8 @@ supply all localized labels this way.
 # Prepare and cache each split separately.
 for split in train validation; do
   # Package sampled frames, question tokens, and projected range targets.
-  python -m reproduce.batches raw --roster "$WORK/video-roster.jsonl" \
-    --ranges "$WORK/ranges" --split "$split" --output "$WORK/temporal-raw-$split"
+  python -m reproduce.batches raw --roster "$VIDEO_ROSTER" \
+    --split "$split" --output "$WORK/temporal-raw-$split"
   # Cache the frozen vision and text tower features.
   python -m puget.training.cache_temporal --initial "$WORK/spatial" \
     --batches "$WORK/temporal-raw-$split" --output "$WORK/temporal-towers-$split"

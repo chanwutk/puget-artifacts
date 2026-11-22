@@ -67,7 +67,11 @@ def select(rows, routes, per_kind):
 
 
 def distill(row, prompts, client, work):
-    route = row["route"]
+    route = row.get("route")
+    if route is None:
+        classified = classify(row, client)
+        route = {key: classified[key] for key in ("category", "subtype", "evidence", "timestamp_anchors")}
+        row = {**row, "route": route}
     sample = Sample(
         row["sample_id"], str(row["video"]), Path(row["video"]), row.get("question_with_choices") or
         "\n".join([row["question"], *(f"{label}. {choice}" for label, choice in sorted(row["choices"].items()))]),
@@ -132,6 +136,17 @@ def distill(row, prompts, client, work):
         client.delete_file(source_id)
 
 
+def distill_rows(rows, prompts, client, *, accepted_only):
+    for row in rows:
+        if accepted_only and not row.get("localized", True):
+            yield row
+            continue
+        with TemporaryDirectory() as work:
+            result = distill(row, prompts, client, Path(work))
+        if not accepted_only or result.get("outcome") == "accepted":
+            yield result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("classify", "select", "distill"))
@@ -140,8 +155,12 @@ def main():
     parser.add_argument("--routes", type=Path)
     parser.add_argument("--per-kind", type=int, default=5000)
     parser.add_argument("--api-key-file", type=Path)
+    parser.add_argument("--accepted-only", action="store_true",
+                        help="Write accepted distillations and unchanged spatial replay rows")
     parser.add_argument("--base-url", default="https://api.meta.ai/v1")
     args = parser.parse_args()
+    if args.accepted_only and args.mode != "distill":
+        parser.error("--accepted-only applies to distillation")
     if args.mode == "select":
         if args.routes is None or args.per_kind < 1:
             parser.error("Selection requires --routes and a positive --per-kind")
@@ -157,12 +176,12 @@ def main():
         parser.error("No API key found in --api-key-file")
     prompts = load_prompts(PROMPTS)
     with closing(MuseClient(key, args.base_url, connections=1)) as client, args.output.open("x") as stream:
-        for row in json_rows(args.input):
-            if args.mode == "classify":
-                result = classify(row, client)
-            else:
-                with TemporaryDirectory() as work:
-                    result = distill(row, prompts, client, Path(work))
+        records = json_rows(args.input)
+        results = (
+            (classify(row, client) for row in records) if args.mode == "classify"
+            else distill_rows(records, prompts, client, accepted_only=args.accepted_only)
+        )
+        for result in results:
             stream.write(json.dumps(result) + "\n")
             stream.flush()
 
