@@ -45,41 +45,19 @@ The core model uses PyTorch attention. The development loader and training CLI
 apply the paper's FlashAttention policy to unmasked calls. Set
 `STOVE_ENFORCE_FA=0` to let PyTorch select the backend for those entry points.
 Stages 2 and 3 apply activation checkpointing to the trainable layers and
-validate unpadded caches in the CPU collator. Stage 2 reads compact text and
-cached frame summaries. Stage 3 reads the frozen vision and text prefixes,
+validate unpadded inputs in the CPU collator. Stage 2 supports live towers,
+complete frozen tower outputs, or cached frame summaries. Stage 3 reads the frozen vision and text prefixes,
 runs the final two vision blocks before the BF16 boundary, and shares the
 final text states across both paths. CUDA training uses BF16, TF32, and
 fused AdamW. The stage 3 pruner wrapper is in
 `training/_preference.py`.
 
-## Data preparation
+## Reproduce the training pipeline
 
-**Spatial.** Place the four licensed source datasets under `PUGET_DATASETS`
-or supply their parent paths through `--search-root`. The corpus builder uses
-the original mask decoding, taxonomy, prompt templates, identities and geometry.
-It requires the WordNet data and access to the pinned public SigLIP2 model.
+See the [reproduction guides](reproduce/README.md) for dataset setup, generation
+and replay, frozen tower caches, Qwen verification, and training each stage.
 
-```bash
-python -m nltk.downloader wordnet
-python -m puget.data.spatial.cli inventory --search-root /path/to/datasets --output runs/inventory.json
-python -m puget.data.spatial.build_neighbors --help
-python -m puget.data.spatial.cli build --help
-```
-
-M4.9 trains from a roster built over this corpus and caches frozen tower outputs.
-The exact roster and cache-generation adapters still need to be ported.
-
-**Temporal.** Start with the accepted labels from
-`puget/temporal-training-data-core` at a specified revision, or a local
-Parquet export. `puget.data.temporal.accepted_rows` preserves the accepted
-intervals, and `frame_targets` projects half-open intervals onto sampled video
-frames. The original parsing helpers and V2 prompt templates are included for
-audit. Source videos must be obtained from their original providers. The Muse
-service calls require separate access. Replaying accepted labels also leaves
-the stage-specific roster, feature caches, and preference-label generation to
-the data preparation pipeline.
-
-## Training
+## Prepared-batch trainer
 
 The standalone runner uses the original training modules and losses with
 prepared tensor batches. Each `.pt` file is one prebatched, tensor-only
@@ -88,21 +66,23 @@ dictionary with these keys:
 | Stage | Batch keys |
 | --- | --- |
 | 1 | `vision`, `patch_mask`, `spatial_shapes`, `text`, `text_mask`, `target_spatial` |
-| 2 | `summaries`, `text`, `timestamps`, `valid_frame_mask`, `text_mask`, `target_frame_muse` |
+| 2, summaries | `summaries`, `text`, `timestamps`, `valid_frame_mask`, `text_mask`, `target_frame_muse` |
+| 2, raw | `vision` (packed NaFlex pixels), `patch_mask`, `spatial_shapes`, `text` (chunked IDs), `text_mask`, `timestamps`, `valid_frame_mask`, `target_frame_muse` |
+| 2, towers | `vision` (complete frozen features), `patch_mask`, `text` (complete frozen features), `text_mask`, `timestamps`, `valid_frame_mask`, `target_frame_muse` |
 | 3 | `vision`, `patch_mask`, `text`, `text_mask`, `timestamps`, `target_spatial`, `target_frame_temporal` |
 
-Stage 1 takes frozen spatial features. Stage 2 uses frozen spatial frame
-summaries and the encoded prompt. Stage 3 uses the original block-six vision
-prefix caches and frozen text prefix. Stages 2 and 3 use the development
-loader from the source checkout. Stage 3 initializes from the M6.11 checkpoint. Supply positive-class weights computed from the training
-split using the included loss helpers.
+Stage 1 takes frozen spatial features. Stage 2 selects its input with
+`--temporal-input`. Stage 3 uses the original block-six vision
+prefix caches and frozen text-prefix features in 64-token chunks. Stages 2 and 3 use the development
+loader from the source checkout. Pass the selected checkpoint from the preceding
+stage with `--initial` or use the pinned original checkpoint. Supply class
+weights computed from the training split.
 
 ```bash
 python -m puget.training.train --help
 ```
 
 The runner applies the stage-specific learning rates, schedules, and freezing
-rules. The original batching, input cache production, validation-driven
-checkpoint selection, and distributed launch recipes are still needed to
-reproduce the exact reported training runs. See `SOURCE_MAP.tsv` for source
+rules. For historical batching, distributed launch, and validation-driven checkpoint
+selection, use the original recipes in the reproduction guides. See `SOURCE_MAP.tsv` for source
 provenance.
