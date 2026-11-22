@@ -8,7 +8,7 @@ from unittest.mock import patch
 import torch
 from torch import nn
 
-from puget.model._attention import attention_context
+from puget.model.common._attention import attention_context
 from puget.runtime import flash_attention
 from puget.training._checkpointing import _checkpoint_bound_method, _checkpoint_module
 

@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from typing import cast
 
 import torch
-from ._spatial_adapter import M41SpatialCore
-from ._video import (
+from .spatial._adapter import M41SpatialCore
+from .common._video import (
     _compact_text,
     _TemporalPrunerBase,
     _Timing,

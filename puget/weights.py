@@ -11,12 +11,13 @@ from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
 
 from ._pretrained import load_model, load_tokenizer
-from .model._design import BASE_REVISION, SO400M_REVISION
-from .model._video import SpatialEncoding, TemporalPrunerBatch
-from .model._spatial_adapter import (
-    M41PatchScoreHead, M41SpatialPrunerAdapter, M41TemporalPromptEncoder, _split_text_encoder,
+from .model.common._design import BASE_REVISION, SO400M_REVISION
+from .model.common._video import SpatialEncoding, TemporalPrunerBatch
+from .model.spatial._adapter import (
+    M41PatchScoreHead, M41SpatialPrunerAdapter, _split_text_encoder,
 )
 from .model._branches import PugetBranches
+from .model.temporal._prompt import M41TemporalPromptEncoder
 from .runtime import FlashAttentionPruner
 
 REPOS = {

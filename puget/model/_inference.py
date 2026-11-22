@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from ._video import _TemporalPrunerBase, JointPrunerOutput, TemporalPrunerBatch
+from .common._video import _TemporalPrunerBase, JointPrunerOutput, TemporalPrunerBatch
 from ._branches import PugetBranches
 
 

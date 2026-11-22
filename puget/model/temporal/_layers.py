@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ._attention import (
+from ..common._attention import (
     attention_context,
     cross_attention,
 )

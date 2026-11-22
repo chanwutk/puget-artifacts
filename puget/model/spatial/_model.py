@@ -5,10 +5,11 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from ._design import ModelDesign
-from ._spatial_core import Pruner
-from ._spatial_layers import PrunerHead, _Dimensions, initialize_new_module
-from ._types import PrunerConfig, QueryStates, VisionFeatures
+from ..common._design import ModelDesign
+from ._core import Pruner
+from ..common._prompt import _Dimensions
+from ._layers import PrunerHead, initialize_new_module
+from ..common._types import PrunerConfig, QueryStates, VisionFeatures
 
 
 class M49Head(PrunerHead):

@@ -12,7 +12,7 @@ from uuid import uuid4
 import torch
 from torch import nn
 
-from ..model._backbones import (
+from ..model.towers._backbones import (
     NaFlexVisionEncoder,
     NaFlexVisionTail,
     Siglip2TextEncoder,
@@ -29,7 +29,7 @@ from ._m41_overlay import (
     M41PolicyOverlayMetadata,
     require_sha256,
 )
-from ..model._spatial_core import Pruner
+from ..model.spatial._core import Pruner
 
 # New payloads include every optimized subtree, never the frozen prefixes.
 M49_POLICY_OVERLAY_SCHEMA_VERSION: str = "m723-m49-head-tails-overlay-v1"

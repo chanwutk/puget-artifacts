@@ -11,10 +11,10 @@ from torch.utils.data import Dataset
 from transformers import Trainer, TrainingArguments, set_seed
 
 from puget.model._preference import SpatialTemporalPruner
-from puget.model._types import TextFeatures, VisionFeatures
-from puget.model._design import get_design
-from puget.model._spatial_model import build_head
-from puget.model._temporal_only import TemporalOnlyPruner
+from puget.model.common._types import TextFeatures, VisionFeatures
+from puget.model.common._design import get_design
+from puget.model.spatial._model import build_head
+from puget.model.temporal._only import TemporalOnlyPruner
 from puget.runtime import flash_attention
 from puget.weights import build_source, checkpoint_directory, load_spatial, load_temporal_source
 

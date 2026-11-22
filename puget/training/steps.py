@@ -10,10 +10,10 @@ import torch.distributed as dist
 from torch import nn
 
 from puget.model._preference import SpatialTemporalOutput, SpatialTemporalPruner
-from puget.model._spatial_layers import PrunerHead
-from puget.model._types import QueryStates, TextFeatures, VisionFeatures
-from puget.model._temporal_only import TemporalFrameOutput, TemporalOnlyPruner
-from puget.model._video import TemporalPrunerBatch
+from puget.model.spatial._layers import PrunerHead
+from puget.model.common._types import QueryStates, TextFeatures, VisionFeatures
+from puget.model.temporal._only import TemporalFrameOutput, TemporalOnlyPruner
+from puget.model.common._video import TemporalPrunerBatch
 
 from ._checkpointing import _checkpoint_bound_method, _checkpoint_module
 from .spatial_loss import masked_bce_per_sample

@@ -9,8 +9,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ._attention import attention_context
-from ._types import (
+from ..common._attention import attention_context
+from ..common._types import (
     GlobalTileGeometry,
     NaFlexVisionInputs,
     Patch32VisionInputs,

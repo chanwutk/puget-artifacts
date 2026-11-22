@@ -7,8 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from ._video import _TemporalPrunerBase, _Timing, EncodedText, TemporalPrunerBatch
-from ._branches import PugetBranches
+from ..common._video import _TemporalPrunerBase, _Timing, EncodedText, TemporalPrunerBatch
+from .._branches import PugetBranches
 
 
 @dataclass(frozen=True)

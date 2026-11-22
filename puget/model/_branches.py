@@ -7,10 +7,11 @@ from typing import cast
 import torch
 from torch import nn
 
-from ._temporal_layers import TemporalBlock
-from ._heads import TemporalRelevanceHead
-from ._spatial_adapter import M41PatchScoreHead, M41SpatialPrunerAdapter, M41TemporalPromptEncoder
-from ._video import (
+from .temporal._layers import TemporalBlock
+from .temporal._heads import TemporalRelevanceHead
+from .spatial._adapter import M41PatchScoreHead, M41SpatialPrunerAdapter
+from .temporal._prompt import M41TemporalPromptEncoder
+from .common._video import (
     _compact_text,
     _TemporalPrunerBase,
     _Timing,
@@ -20,8 +21,8 @@ from ._video import (
     TemporalPrunerBatch,
 )
 
-from ._pooling import MeanFrameSummary
-from ._position import LearnedNormalizedPosition1D
+from .temporal._pooling import MeanFrameSummary
+from .temporal._position import LearnedNormalizedPosition1D
 
 
 class PugetBranches(nn.Module):

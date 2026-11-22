@@ -26,16 +26,16 @@ from safetensors import safe_open
 from safetensors.torch import load_model, save_model
 from torch import nn
 
-from ..model._backbones import (
+from ..model.towers._backbones import (
     NAFLEX_MODEL_ID,
     NaFlexVisionEncoder,
     PATCH32_MODEL_ID,
     Patch32VisionEncoder,
     Siglip2TextEncoder,
 )
-from ..model._spatial_layers import PrunerHead
-from ..model._spatial_core import Pruner
-from ..model._types import BackboneKind, PrunerConfig, VisionPositionMode
+from ..model.spatial._layers import PrunerHead
+from ..model.spatial._core import Pruner
+from ..model.common._types import BackboneKind, PrunerConfig, VisionPositionMode
 
 # The public/default schema remains byte-compatible with already submitted
 # position-enabled export jobs. Version 1 implicitly means pretrained vision

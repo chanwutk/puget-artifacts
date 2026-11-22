@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from .model import FrameRelevanceOutput, PugetPruner, TemporalPrunerBatch
-from .model._attention import attention_backend
+from .model.common._attention import attention_backend
 
 
 @contextmanager

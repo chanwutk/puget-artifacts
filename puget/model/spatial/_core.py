@@ -8,9 +8,9 @@ from typing import cast
 import torch
 from torch import nn
 
-from ._backbones import load_pretrained_backbones, Siglip2TextEncoder
-from ._spatial_layers import PrunerHead
-from ._types import (
+from ..towers._backbones import load_pretrained_backbones, Siglip2TextEncoder
+from ._layers import PrunerHead
+from ..common._types import (
     PrunerConfig,
     QueryStates,
     TextFeatures,

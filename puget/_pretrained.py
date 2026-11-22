@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, cast
 
 import torch
 
-from .model._backbones import NaFlexVisionEncoder, Siglip2TextEncoder
-from .model._design import BASE_MODEL_ID, BASE_REVISION, SO400M_REVISION, ModelDesign, get_design
-from .model._spatial_model import M49Pruner
+from .model.towers._backbones import NaFlexVisionEncoder, Siglip2TextEncoder
+from .model.common._design import BASE_MODEL_ID, BASE_REVISION, SO400M_REVISION, ModelDesign, get_design
+from .model.spatial._model import M49Pruner
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizerBase

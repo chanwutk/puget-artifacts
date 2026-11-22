@@ -8,21 +8,20 @@ from typing import cast
 import torch
 from torch import nn
 
-from ._backbones import Siglip2TextEncoder, Siglip2TextPrefix, Siglip2TextTail
-from ._spatial_layers import PatchBlock, PromptBlock, PrunerHead, ScoreHead
-from ._types import NaFlexVisionInputs, PrunerConfig, TextFeatures, VisionFeatures
-from ._attention import (
+from ..towers._backbones import Siglip2TextEncoder, Siglip2TextPrefix, Siglip2TextTail
+from ._layers import PatchBlock, PrunerHead, ScoreHead
+from ..common._types import NaFlexVisionInputs, PrunerConfig, TextFeatures, VisionFeatures
+from ..common._attention import (
     cross_attention,
     self_attention,
 )
-from ._spatial_core import Pruner, encode_chunked_text
-from ._video import (
-    _compact_text,
+from ..common._prompt import _prompt_forward
+from ._core import Pruner, encode_chunked_text
+from ..common._video import (
     EncodedText,
     PatchScoreHead,
     SpatialEncoding,
     SpatialPrunerAdapter,
-    TemporalPromptEncoder,
     TemporalPrunerBatch,
 )
 
@@ -38,69 +37,6 @@ def _zero_padding(hidden: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tenso
         torch.Tensor: States with padded rows set to exact zero.
     """
     return hidden.masked_fill(~valid_mask.unsqueeze(-1), 0.0)
-
-
-def _prompt_forward(
-    *,
-    text_adapter: nn.Linear,
-    prompt_input_dropout: nn.Dropout,
-    prompt_blocks: nn.ModuleList,
-    encoded_text: EncodedText,
-    query_embeddings: torch.Tensor,
-    final_query_only: bool = False,
-) -> tuple[torch.Tensor, ...]:
-    """Run one independently owned prompt stack on valid text tokens only.
-
-    Args:
-        text_adapter (nn.Linear): This path's copied M4.1 text projection.
-        prompt_input_dropout (nn.Dropout): This path's input dropout.
-        prompt_blocks (nn.ModuleList): This path's copied prompt blocks.
-        encoded_text (EncodedText): Frozen text states and mask.
-        query_embeddings (torch.Tensor): Query bank ``(B,K,768)``.
-        final_query_only (bool): Discard the final temporal text state. Evaluation
-            also skips its unused FFN; training retains its dropout RNG draws.
-
-    Returns:
-        tuple[torch.Tensor, ...]: One post-query-FFN state per layer.
-
-    Requirements:
-        Encoded text has shape ``(B,T,H_text)`` with a matching boolean
-        ``(B,T)`` mask. Query embeddings have shape ``(B,K,768)`` with the
-        same batch, dtype, and device as the encoded text.
-
-        Padding is removed after the text tower, so its learned positions and
-        EOS tokens are unchanged. Each video's compact prompt uses unmasked attention. Training uses one video per rank; larger batches run
-        independently per row instead of introducing padding again.
-    """
-    compact_text: tuple[torch.Tensor, ...] = (
-        _compact_text(encoded_text)
-        if encoded_text.compact_hidden is None
-        else encoded_text.compact_hidden
-    )
-    rows: list[tuple[torch.Tensor, ...]] = []
-    for row, valid_text in enumerate(compact_text):
-        adapted: torch.Tensor = text_adapter(valid_text)  # (T_valid,768)
-        hidden: torch.Tensor = prompt_input_dropout(  # (1,K+T_valid,768)
-            torch.cat((query_embeddings[row], adapted), dim=0).unsqueeze(0)
-        )
-        saved_states: list[torch.Tensor] = []
-        for layer, module in enumerate(prompt_blocks):
-            block: PromptBlock = cast(PromptBlock, module)
-            saved: torch.Tensor  # (1,K,768)
-            hidden, saved = block(
-                hidden,
-                None,
-                num_queries=query_embeddings.shape[1],
-                query_only=final_query_only and layer == len(prompt_blocks) - 1,
-            )
-            saved_states.append(saved)
-        rows.append(tuple(saved_states))
-    if len(rows) == 1:
-        return rows[0]
-    return tuple(
-        torch.cat([row[layer] for row in rows], dim=0)  # (B,K,768)
-        for layer in range(len(prompt_blocks))
-    )
 
 
 class M41SpatialCore(nn.Module):
@@ -146,69 +82,6 @@ class M41SpatialCore(nn.Module):
         )
         self.prompt_blocks: nn.ModuleList = cast(nn.ModuleList, copied.prompt_blocks)
         self.patch_blocks: nn.ModuleList = cast(nn.ModuleList, copied.patch_blocks)
-
-
-class M41TemporalPromptEncoder(TemporalPromptEncoder):
-    """Own an independent M4.1-initialized temporal question path.
-
-    Attributes:
-        text_adapter (nn.Linear): Independent copy of M4.1's text adapter.
-        prompt_input_dropout (nn.Dropout): Independent prompt-input dropout.
-        prompt_blocks (nn.ModuleList): Independent copies of all prompt blocks.
-    """
-
-    def __init__(self, source: nn.Module) -> None:
-        """Copy only the M4.1 modules executed by the temporal prompt path.
-
-        Args:
-            source (nn.Module): Authenticated M4.1 ``PrunerHead`` instance.
-
-        Returns:
-            None.
-
-        Raises:
-            TypeError: If the source lacks the required prompt modules.
-        """
-        super().__init__()
-        required: tuple[str, ...] = (
-            "text_adapter",
-            "prompt_input_dropout",
-            "prompt_blocks",
-        )
-        if any(not hasattr(source, name) for name in required):
-            raise TypeError("source is not an M4.1 PrunerHead")
-        self.text_adapter: nn.Linear = copy.deepcopy(
-            cast(nn.Linear, source.text_adapter)
-        )
-        self.prompt_input_dropout: nn.Dropout = copy.deepcopy(
-            cast(nn.Dropout, source.prompt_input_dropout)
-        )
-        self.prompt_blocks: nn.ModuleList = copy.deepcopy(
-            cast(nn.ModuleList, source.prompt_blocks)
-        )
-
-    def forward(
-        self,
-        encoded_text: EncodedText,
-        query_embeddings: torch.Tensor,
-    ) -> tuple[torch.Tensor, ...]:
-        """Run the independent temporal prompt stack.
-
-        Args:
-            encoded_text (EncodedText): Frozen text states and mask.
-            query_embeddings (torch.Tensor): Temporal queries ``(B,K_t,768)``.
-
-        Returns:
-            tuple[torch.Tensor, ...]: One temporal-query state per layer.
-        """
-        return _prompt_forward(
-            text_adapter=self.text_adapter,
-            prompt_input_dropout=self.prompt_input_dropout,
-            prompt_blocks=self.prompt_blocks,
-            encoded_text=encoded_text,
-            query_embeddings=query_embeddings,
-            final_query_only=True,
-        )
 
 
 class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
