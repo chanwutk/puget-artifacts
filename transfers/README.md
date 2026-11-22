@@ -22,5 +22,20 @@ Add `--publish` to upload the three files under `cleaned/` on the
 from the paper's pinned revision. The original revisions stay available.
 The script checks the remote SHA-256 after uploading.
 
-`load_pruner(name)` defaults to an immutable converted revision. Pass
-`revision="artifacts-v1"` to follow the current private branch tip.
+## Load a development model
+
+From the artifacts checkout, use an account with access to the private Hub
+repositories. Run one of these calls to load the corresponding original checkpoint.
+
+```python
+from transfers.load import load_pruner
+
+pruner, tokenizer = load_pruner("spatial", device="cuda")       # M4.9
+pruner, tokenizer = load_pruner("temporal", device="cuda")      # M6.11
+pruner, tokenizer = load_pruner("temporal-pft", device="cuda")  # M6.13
+```
+
+Pass `local_dir=Path(...)` to load an original snapshot or a converted output
+directory. Pass `revision="artifacts-v1"` to load the prior converted files from
+the private Hub branch. For CPU inference, set `STOVE_ENFORCE_FA=0` and use
+`device="cpu"`.

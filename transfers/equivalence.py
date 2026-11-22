@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from puget.weights import load_pruner
+from .load import load_pruner
 
 
 def assert_bit_equal(actual: torch.Tensor, expected: torch.Tensor, *, label: str) -> None:

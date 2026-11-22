@@ -15,7 +15,7 @@ from puget.model.common._types import TextFeatures, VisionFeatures
 from puget.model.spatial._model import build_head
 from puget.model.temporal._only import TemporalOnlyPruner
 from puget.runtime import flash_attention
-from puget.weights import build_source, checkpoint_directory, load_spatial, load_temporal_source
+from puget.model._branches import build_source
 
 from .cache import CachedSpatialAdapter
 from .optimizer import build_parameter_groups, OptimizerPeaks
@@ -64,6 +64,8 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
             (no_decay if id(param) in excluded else decay).append(param)
         return module, [{"params": decay, "weight_decay": .01},
                         {"params": no_decay, "weight_decay": 0.}], 7.5e-5, 20, .05, "cosine"
+    from transfers.load import checkpoint_directory, load_spatial, load_temporal_source
+
     if stage == 2:
         if temporal_weight is None:
             raise ValueError("Stage 2 requires the temporal positive weight")

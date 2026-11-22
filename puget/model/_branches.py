@@ -9,7 +9,7 @@ from torch import nn
 
 from .temporal._layers import TemporalBlock
 from .temporal._heads import TemporalRelevanceHead
-from .spatial._adapter import SpatialScoreHead, NaFlexSpatialAdapter
+from .spatial._adapter import SpatialScoreHead, NaFlexSpatialAdapter, _split_text_encoder
 from .temporal._prompt import IndependentTemporalPromptEncoder
 from .common._design import RELEASED_DESIGN
 from .common._video import (
@@ -237,3 +237,29 @@ class PugetBranches(nn.Module):
                 rope_factors=rope_factors,
             )
         return state
+
+
+class _RawVisionAdapter(NaFlexSpatialAdapter):
+    """Preserve the deployment path’s BF16 boundary after the vision tower."""
+
+    def encode_vision(self, batch: TemporalPrunerBatch) -> SpatialEncoding:
+        encoded = super().encode_vision(batch)
+        if self.assume_no_patch_padding:
+            hidden = encoded.original_patches.to(torch.bfloat16)
+            return SpatialEncoding(hidden, hidden)
+        return encoded
+
+
+def build_source(spatial, *, use_temporal: bool = True):
+    """Build the released architecture, with an optional temporal branch."""
+    if use_temporal:
+        prefix, tail = _split_text_encoder(spatial)
+    else:
+        prefix, tail = spatial.text_encoder, torch.nn.Identity()
+    adapter = _RawVisionAdapter(spatial, prefix)
+    adapter.assume_no_patch_padding = use_temporal
+    return PugetBranches(
+        adapter=adapter,
+        temporal_prompt=IndependentTemporalPromptEncoder(adapter.head) if use_temporal else None,
+        spatial_head=SpatialScoreHead(spatial.head.score_head), text_tail=tail,
+    )

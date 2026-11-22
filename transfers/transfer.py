@@ -10,10 +10,11 @@ from pathlib import Path
 from huggingface_hub import CommitOperationAdd, HfApi
 from safetensors.torch import load_file, save_file
 
-from puget.weights import REPOS, TRANSFER_FORMAT, verified_file
-
 from .equivalence import assert_bit_equal, check_scores
-from .original import REVISIONS, original_checkpoint_directory, read_original_state, retained_tensors
+from .load import TRANSFER_FORMAT
+from .original import (
+    REPOS, REVISIONS, original_checkpoint_directory, read_original_state, retained_tensors, verified_file,
+)
 
 BRANCH = "artifacts-v1"
 

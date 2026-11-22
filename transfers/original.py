@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -10,8 +11,12 @@ from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
 
 from puget.model.common._design import BASE_REVISION, SO400M_REVISION
-from puget.weights import REPOS, verified_file
 
+REPOS = {
+    "spatial": "puget/spatial",
+    "temporal": "puget/temporal",
+    "temporal-pft": "puget/temporal-pft",
+}
 REVISIONS = {
     "spatial": "a15858c169669101fcdb5fdb6161a39b833e8a90",
     "temporal": "a75e655fa9a95f951b530bb8f0bd0632ad05f34b",
@@ -24,6 +29,14 @@ DEPLOYMENT_SHA256 = {
 DISCARDED_TENSORS = frozenset({
     "temporal_norm.weight", "temporal_norm.bias", "temporal_projection.weight",
 })
+
+
+def verified_file(path: Path, digest: str) -> Path:
+    with path.open("rb") as source:
+        actual = hashlib.file_digest(source, "sha256").hexdigest()
+    if actual != digest:
+        raise ValueError(f"Checkpoint SHA-256 differs for {path.name}: {actual} != {digest}")
+    return path
 
 
 def original_checkpoint_directory(name: str, *, revision: str | None = None) -> Path:

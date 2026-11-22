@@ -17,23 +17,17 @@ The pruner architecture lives in `puget.model`. Its SigLIP encoders are in
 attention and tensor contracts are in `common`. Input preprocessing is in `utils`. All three checkpoints use the same spatial path. The first trains and runs only that path. The second trains the temporal path with the spatial path frozen, and the third fine-tunes both. During joint inference, Puget averages each branch's logits across a pair of adjacent frames, then multiplies the spatial and temporal probabilities. The paths have
 separate scoring heads. The temporal path reads spatial frame summaries.
 
-| Stage | Checkpoint | Hugging Face |
-| --- | --- | --- |
-| Spatial pretraining | M4.9 Text SO400M, epoch 13 | `puget/spatial` |
-| Temporal pretraining | M6.11 V1 original-Muse mean, epoch 4 | `puget/temporal` |
-| Preference fine-tuning | M6.13 V1L, epoch 4 | `puget/temporal-pft` |
+| Stage | Checkpoint |
+| --- | --- |
+| Spatial pretraining | M4.9 Text SO400M, epoch 13 |
+| Temporal pretraining | M6.11 V1 original-Muse mean, epoch 4 |
+| Preference fine-tuning | M6.13 V1L, epoch 4 |
 
-```python
-from puget.weights import load_pruner
+The [development loader](transfers/README.md) uses the private experiment
+checkpoints from the source checkout. The public loader will be added when
+the release checkpoints have their own Hub repositories.
 
-pruner, tokenizer = load_pruner("temporal-pft", device="cuda")
-# Use "spatial" to run the spatial path alone, or "temporal" for stage 2.
-```
-
-For callers with authorized local copies, pass `local_dir=Path(...)`. The
-loader defaults to the pinned converted Hub snapshots and verifies each
-checkpoint digest before loading the active tensors. The loader also accepts the original snapshots of the three paper checkpoints. Public SigLIP2 towers and tokenizer load at the pinned tower
-revisions. `PugetPruner` accepts a `TemporalPrunerBatch` of NaFlex input
+`PugetPruner` accepts a `TemporalPrunerBatch` of NaFlex input
 patches, masks, native grid shapes, chunked question tokens, and decoded frame
 timestamps. It returns raw scores and validity masks on the two-frame cube grid.
 Use BF16 autocast for GPU scoring, as in the paper. The temporal checkpoints
@@ -44,7 +38,7 @@ The [checkpoint transfer tools](transfers/README.md) convert the existing files
 and compare the converted model against the original scorer. Original Hub
 download and checkpoint conversion are implemented in `transfers/`.
 
-The core model uses PyTorch attention. The checkpoint loader and training CLI
+The core model uses PyTorch attention. The development loader and training CLI
 apply the paper's FlashAttention policy to unmasked calls. Set
 `STOVE_ENFORCE_FA=0` to let PyTorch select the backend for those entry points.
 The training objectives apply activation checkpointing when constructing the
@@ -91,8 +85,8 @@ dictionary with these keys:
 
 Stage 1 takes frozen spatial features. Stage 2 uses frozen spatial frame
 summaries and the encoded prompt. Stage 3 uses the original block-six vision
-prefix caches and frozen text prefix. Stage 3 initializes from the published
-M6.11 checkpoint. Supply positive-class weights computed from the training
+prefix caches and frozen text prefix. Stages 2 and 3 use the development
+loader from the source checkout. Stage 3 initializes from the M6.11 checkpoint. Supply positive-class weights computed from the training
 split using the included loss helpers.
 
 ```bash

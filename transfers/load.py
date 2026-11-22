@@ -1,29 +1,19 @@
-"""Load the existing Puget Hub artifacts without rewriting their tensor keys."""
+"""Load a development model from the private Puget checkpoint repositories."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
-import torch
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
 
-from ._pretrained import load_model, load_tokenizer
-from .model.common._video import SpatialEncoding, TemporalPrunerBatch
-from .model.spatial._adapter import (
-    SpatialScoreHead, NaFlexSpatialAdapter, _split_text_encoder,
-)
-from .model._branches import PugetBranches
-from .model.temporal._prompt import IndependentTemporalPromptEncoder
-from .runtime import FlashAttentionPruner
+from puget._pretrained import load_model, load_tokenizer
+from puget.model._branches import PugetBranches, build_source
+from puget.runtime import FlashAttentionPruner
 
-REPOS = {
-    "spatial": "puget/spatial",
-    "temporal": "puget/temporal",
-    "temporal-pft": "puget/temporal-pft",
-}
+from .original import REPOS, original_checkpoint_directory, read_original_state, retained_tensors, verified_file
+
 TRANSFER_REVISIONS = {
     "spatial": "b2fcbf8c2185b750638a1587863904fb5c82b99f",
     "temporal": "09795cf42c6e4e3ef1945d5f714192325846c952",
@@ -41,43 +31,7 @@ def checkpoint_directory(name: str, *, revision: str | None = None,
     if revision in (*TRANSFER_REVISIONS.values(), "artifacts-v1"):
         return Path(snapshot_download(REPOS[name], revision=revision, allow_patterns=["cleaned/*"]))
 
-    from transfers.original import original_checkpoint_directory
-
     return original_checkpoint_directory(name, revision=revision)
-
-
-def verified_file(path: Path, digest: str) -> Path:
-    with path.open("rb") as source:
-        actual = hashlib.file_digest(source, "sha256").hexdigest()
-    if actual != digest:
-        raise ValueError(f"Checkpoint SHA-256 differs for {path.name}: {actual} != {digest}")
-    return path
-
-
-class _RawVisionAdapter(NaFlexSpatialAdapter):
-    """Preserve the deployment path’s BF16 boundary after the vision tower."""
-
-    def encode_vision(self, batch: TemporalPrunerBatch) -> SpatialEncoding:
-        encoded = super().encode_vision(batch)
-        if self.assume_no_patch_padding:
-            hidden = encoded.original_patches.to(torch.bfloat16)
-            return SpatialEncoding(hidden, hidden)
-        return encoded
-
-
-def build_source(spatial, *, use_temporal: bool = True):
-    """Build the released architecture, with an optional temporal branch."""
-    if use_temporal:
-        prefix, tail = _split_text_encoder(spatial)
-    else:
-        prefix, tail = spatial.text_encoder, torch.nn.Identity()
-    adapter = _RawVisionAdapter(spatial, prefix)
-    adapter.assume_no_patch_padding = use_temporal
-    return PugetBranches(
-        adapter=adapter,
-        temporal_prompt=IndependentTemporalPromptEncoder(adapter.head) if use_temporal else None,
-        spatial_head=SpatialScoreHead(spatial.head.score_head), text_tail=tail,
-    )
 
 
 def _restore_spatial_head(model, state):
@@ -94,8 +48,6 @@ def load_spatial(directory: Path):
     if (clean / "config.json").is_file():
         state = read_transferred("spatial", clean)
     else:
-        from transfers.original import read_original_state
-
         state, _ = read_original_state("spatial", directory)
     model = load_model()
     _restore_spatial_head(model, state)
@@ -134,8 +86,6 @@ def load_temporal_source(name: str, directory: Path) -> PugetBranches:
     if (clean / "config.json").is_file():
         state = read_transferred(name, clean)
     else:
-        from transfers.original import retained_tensors, read_original_state
-
         original, _ = read_original_state(name, directory)
         state = retained_tensors(original)
     model = build_source(load_model())
@@ -145,9 +95,8 @@ def load_temporal_source(name: str, directory: Path) -> PugetBranches:
 
 def load_pruner(name: str, *, revision: str | None = None, local_dir: Path | None = None,
                 device: str = "cpu"):
-    """Return an inference scorer and its pinned SO400M tokenizer."""
-    directory = checkpoint_directory(name, revision=revision or TRANSFER_REVISIONS.get(name),
-                                     local_dir=local_dir)
+    """Load a development scorer and tokenizer from an original snapshot by default."""
+    directory = checkpoint_directory(name, revision=revision, local_dir=local_dir)
     if name == "spatial":
         source = build_source(load_spatial(directory), use_temporal=False)
     else:
