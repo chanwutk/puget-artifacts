@@ -47,7 +47,7 @@ SOURCE_IDENTITY_CACHE_DIRNAME: str = "source_identities_v1"
 
 
 def _default_corpus_dir(schema_version: str = CORPUS_SCHEMA_VERSION) -> Path:
-    """Resolve the corrected corpus output lazily through ``STOVE_ARTIFACTS``.
+    """Resolve the corrected corpus output lazily through ``PUGET_RUNS``.
 
     Args:
         schema_version (str): Requested corpus schema.

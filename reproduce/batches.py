@@ -1,253 +1,229 @@
-"""Materialize clean-trainer inputs from authenticated experiment plans."""
+"""Prepare spatial and video training batches from local, portable data."""
 
 import argparse
-from collections import defaultdict
-from dataclasses import replace
-import importlib.util
+from contextlib import nullcontext
+import math
 import json
 from pathlib import Path
-import sys
-from tempfile import TemporaryDirectory
+from bisect import bisect_left, bisect_right
+
+import numpy as np
+from PIL import Image
+import torch
+import torch.nn.functional as F
+
+from puget._pretrained import load_model, load_tokenizer
+from puget.model._preprocess import collate_vision, normalized_image_tensor, tokenize_prompt
+from puget.model.common._types import NaFlexVisionInputs
+from puget.model.towers._text import Siglip2TextPrefix
+from puget.runtime import flash_attention
 
 from .replay import accepted_ranges
-from .run import digest, verify_checkout
 
 
-def load_module(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+def spatial_rows(corpus, split):
+    import duckdb
+    from puget.data.spatial.publish import verify_manifest
+
+    verify_manifest(corpus, required_schema="m4.0-corpus-v5")
+    name = "val" if split == "validation" else "train"
+    with duckdb.connect() as connection:
+        batches = connection.execute("""
+            SELECT v.*, p.image_root_key, p.image_relative_path, p.prompt_text
+            FROM read_parquet(?) v JOIN read_parquet(?) p USING (base_example_id)
+            WHERE v.view_kind IN ('naflex_downscale', 'naflex_no_downscale')
+            ORDER BY v.sample_id
+        """, [str(corpus / "views" / "naflex" / name / "part-*.parquet"),
+              str(corpus / "prompts" / name / "part-*.parquet")]).to_arrow_reader(1024)
+        for batch in batches:
+            yield from batch.to_pylist()
 
 
-def bound_json(path, expected):
-    if digest(path) != expected:
-        raise ValueError(f"Digest differs for {path}")
-    return json.loads(path.read_text())
+def json_rows(path):
+    with path.open() as stream:
+        for line in stream:
+            if line.strip():
+                yield json.loads(line)
 
 
-def raw_inputs(expr, plan, split, ranges_root, media_map, device, inventory_path=None):
-    import numpy as np
-    import torch
+def spatial_inputs(rows, image_roots, split, tokenizer, model, device):
+    from puget.data.spatial.identity import canonical_rgb, physical_pixel_digest
 
-    from puget._pretrained import load_tokenizer
-    from puget.model._preprocess import tokenize_prompt
-
-    padding = load_module(expr / "M6.11/padding_labels.py", "reproduction_padding")
-    preprocessing = load_module(
-        expr / "M6.3.4_relevance_training/precompute.py", "reproduction_precompute"
-    )
-    inventory_ref = plan["data" if split == "train" else "validation_data"]
-    inventory = bound_json(inventory_path or Path(inventory_ref["path"]), inventory_ref["sha256"])
-    if inventory["schema_version"] != "m65-unified-data-v1" or inventory["split"] != split:
-        raise ValueError("Expected the plan's half-resolution inventory for this split")
-    data = load_module(expr / "M6.11/data.py", "reproduction_temporal_data")
-    if ranges_root:
-        ranges = {
-            key: tuple(padding.TemporalRange(r["start_seconds"], r["end_seconds"], str(i))
-                       for i, r in enumerate(windows))
-            for key, windows in accepted_ranges(ranges_root).items()
-        }
-    else:
-        exports = plan["muse_exports"]
-        llava = exports["llava"]
-        ranges = data.load_muse_ranges(
-            (Path(llava["path"]), llava["sha256"]),
-            [(Path(item["path"]), item["sha256"]) for item in exports["videomarathon"]],
+    for row in rows:
+        relative = Path(row["image_relative_path"])
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("Expected a source-relative RGB image path")
+        rgb = canonical_rgb(Path(image_roots[row["image_root_key"]]) / relative)
+        if physical_pixel_digest(rgb) != row["physical_id"]:
+            raise ValueError(f"Source image changed for {row['sample_id']}")
+        image = Image.fromarray(rgb).resize(
+            (row["resize_width"], row["resize_height"]), Image.Resampling.BILINEAR
         )
-    groups = defaultdict(list)
-    identities = set()
-    for index, entry in enumerate(inventory["examples"]):
-        row = entry["row"]
-        if row["example_id"] in identities:
-            raise ValueError(f"Repeated example {row['example_id']}")
-        identities.add(row["example_id"])
-        context_id = row["context_id"]
-        # Native plans key the original Muse intervals by context ID. A recorded
-        # source ID also handles inventories with an explicit roster join.
-        if entry.get("is_temporal", True) and context_id not in ranges:
-            source_id = entry["roster_row"].get("muse_source_sample_id")
-            if source_id in ranges:
-                ranges[context_id] = ranges[source_id]
-        example = padding.make_example(entry, ranges)
-        if example.is_temporal and not data.timestamps_fit_duration(
-            tuple(r.end_seconds for r in example.ranges),
-            example.row.duration_seconds, example.clock.source_fps,
-        ):
-            raise ValueError(f"Muse range exceeds the expected source duration for {context_id}")
-        groups[example.row.source_group].append((index, example))
-    tokenizer = load_tokenizer()
-    replacements = json.loads(media_map.read_text()) if media_map else {}
-    for examples in groups.values():
-        locators = {}
-        for _, example in examples:
-            row = example.row
-            locator = padding.MediaLocator(**json.loads(row.media_locator_json))
-            fields = ("archive_path", "archive_index_path") if locator.kind == "tar_member" else ("file_path",)
-            mapped = {
-                field: replacements[path]
-                for field in fields if (path := getattr(locator, field)) in replacements
-            }
-            locator = replace(locator, **mapped)
-            locators[row.media_sha256] = locator
-        with TemporaryDirectory(prefix="puget-selected-") as temporary:
-            paths = padding.stage_media(locators, Path(temporary))
-            geometries = defaultdict(list)
-            for index, example in examples:
-                row = example.row
-                key = (row.media_sha256, row.geometry_sha256, row.frame_indices, example.clock)
-                geometries[key].append((index, example))
-            for group in geometries.values():
-                first = group[0][1]
-                row = first.row
-                frames, _ = padding._decode_geometry(first, paths[row.media_sha256], fit=False)
-                size = (row.grid_height * 16, row.grid_width * 16)
-                fitted = [frame.resize((row.fit_width, row.fit_height),
-                                       resample=preprocessing.Image.Resampling.BICUBIC)
-                          for frame in frames]
-                chunks = []
-                for start in range(0, len(fitted), preprocessing._M41_FRAME_BATCH_SIZE):
-                    chunk = fitted[start:start + preprocessing._M41_FRAME_BATCH_SIZE]
-                    pixels = torch.from_numpy(np.stack(chunk)).permute(0, 3, 1, 2).contiguous().to(device)
-                    resized = preprocessing.resize_uint8_bilinear(pixels, size)
-                    inputs = preprocessing.vision_inputs_from_uint8(resized, "naflex")
-                    chunks.append((inputs.pixel_values.cpu(), inputs.pixel_attention_mask.cpu(),
-                                   inputs.spatial_shapes.cpu()))
-                patches, mask, shapes = (torch.cat(features) for features in zip(*chunks, strict=True))
-                for index, example in group:
-                    ids, text_mask = tokenize_prompt(tokenizer, example.row.question)
-                    times = example.clock.timestamps_seconds
-                    targets = (padding.outward_frame_mask(example.clock, example.ranges)
-                               if example.is_temporal else (True,) * len(times))
-                    yield index, {
-                        "vision": patches,
-                        "patch_mask": mask,
-                        "spatial_shapes": shapes,
-                        "text": ids,
-                        "text_mask": text_mask,
-                        "timestamps": torch.tensor(times, dtype=torch.float32),
-                        "valid_frame_mask": torch.ones(len(times), dtype=torch.bool),
-                        "target_frame_muse": torch.tensor(targets, dtype=torch.bool),
-                    }
-
-
-def spatial_batches(expr, plan_path, plan_sha):
-    import torch
-
-    work = expr / "M4.9.4_pretraining"
-    sys.path.insert(0, str(work))
-    worker = load_module(work / "train_epoch.py", "reproduction_spatial_epoch")
-    from m41.data import collate_cached_text, collate_cached_vision
-
-    plan = worker.load_training_plan(plan_path, plan_sha)
-    if plan.design_name != "text_so400m":
-        raise ValueError("Expected the published SO400M text design")
-    roster = worker._load_roster(plan)
-    dataset = worker.open_dataset(roster, "train")
-    vision_cache = plan.train_vision_cache_completion
-    text_cache = plan.train_text_cache_completion
-    vision_cache = worker._load_cache(Path(vision_cache.path), vision_cache.sha256)
-    text_cache = worker._load_cache(Path(text_cache.path), text_cache.sha256)
-    for sample in dataset:
-        vision = collate_cached_vision([sample], vision_cache)
-        text = collate_cached_text([sample], text_cache)
-        yield {
-            "vision": vision.hidden[0],
-            "patch_mask": vision.attention_mask[0],
-            "spatial_shapes": vision.spatial_shapes[0],
-            "text": text.hidden[0],
-            "text_mask": text.attention_mask[0],
-            "target_spatial": torch.tensor(sample.labels, dtype=torch.bool),
+        if row["crop_top"] is not None:
+            image = image.crop(tuple(row[f"crop_{edge}"] for edge in ("left", "top", "right", "bottom")))
+        if image.size != (16 * row["grid_width"], 16 * row["grid_height"]):
+            raise ValueError(f"Patch geometry differs for {row['sample_id']}")
+        pixels = collate_vision([normalized_image_tensor(image)])
+        ids, text_mask = tokenize_prompt(tokenizer, row["prompt_text"])
+        vision = model.encode_vision(NaFlexVisionInputs(
+            pixels.pixel_values.to(device), pixels.pixel_attention_mask.to(device), pixels.spatial_shapes.to(device)
+        ))
+        text = model.encode_text(ids[None].to(device), text_mask[None].to(device))
+        dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+        batch = {
+            "vision": vision.hidden.to(dtype).cpu(), "patch_mask": pixels.pixel_attention_mask,
+            "spatial_shapes": pixels.spatial_shapes, "text": text.hidden.to(dtype).cpu(),
+            "text_mask": text.attention_mask.cpu(), "target_spatial": torch.tensor([row["labels"]], dtype=torch.bool),
         }
+        if batch["target_spatial"].shape != batch["patch_mask"].shape:
+            raise ValueError(f"Patch targets differ from the view for {row['sample_id']}")
+        for _ in range(row["repeat_count"] if split == "train" else 1):
+            yield batch
 
 
-def native_batches(expr, plan, split, mode):
-    if mode == "preference":
-        module = load_module(expr / "M6.13/data.py", "reproduction_preference_data")
-        if plan.get("objective") != "independent_spatial_temporal_bce":
-            raise ValueError("Expected independent preference labels")
-        return module.load_dataset(plan, split)
-    module = load_module(expr / "M6.11/prepare.py", "reproduction_temporal_prepare")
-    if "summary_cache" not in plan or plan.get("data_variant") != "original_muse":
-        raise ValueError("Expected an original-Muse summary plan")
-    return module.load_temporal_dataset(plan, split)
+def project_ranges(times, ranges):
+    """Label sampled frames bracketing each half-open interval, including equal PTS."""
+    if not times or any(not np.isfinite(t) or t < 0 for t in times) or times != sorted(times):
+        raise ValueError("Expected ordered, finite, nonnegative timestamps")
+    if not ranges:
+        raise ValueError("Expected at least one evidence interval")
+    positive = [False] * len(times)
+    for interval in ranges:
+        start, end = interval["start_seconds"], interval["end_seconds"]
+        if not (np.isfinite(start) and np.isfinite(end) and 0 <= start < end):
+            raise ValueError("Invalid temporal evidence interval")
+        left = max(0, bisect_right(times, start) - 1)
+        right = max(left, min(len(times) - 1, bisect_left(times, end)))
+        left, right = bisect_left(times, times[left]), bisect_right(times, times[right])
+        positive[left:right] = [True] * (right - left)
+    return positive
+
+
+def rgb_frames(row):
+    path = Path(row["video"] if "video" in row else row["frames"])
+    if "frames" in row:
+        return np.load(path, allow_pickle=False)
+    from decord import VideoReader, cpu
+
+    with path.open("rb") as source:
+        reader = VideoReader(source, ctx=cpu(0), num_threads=1)
+        return reader.get_batch(row["frame_indices"]).asnumpy()
+
+
+def video_inputs(row, tokenizer, ranges, device, *, need_targets=True, frames=None):
+    times = row["timestamps"]
+    grid_height, grid_width = row["grid"]
+    if len(times) < 2 or len(times) % 2 or times[0] < 0 or times != sorted(times) or not np.isfinite(times).all():
+        raise ValueError(f"Expected ordered timestamps in complete frame pairs for {row['sample_id']}")
+    if frames is None:
+        frames = rgb_frames(row)
+    if frames.ndim != 4 or frames.dtype != np.uint8 or frames.shape[0] != len(times) or frames.shape[3] != 3:
+        raise ValueError(f"Decoded RGB frames differ from the roster for {row['sample_id']}")
+    fitted = np.stack([
+        np.asarray(Image.fromarray(frame).resize((32 * grid_width, 32 * grid_height), Image.Resampling.BICUBIC))
+        for frame in frames
+    ])
+    pixels = torch.from_numpy(fitted).permute(0, 3, 1, 2).float().to(device)
+    pixels = F.interpolate(pixels, size=(16 * grid_height, 16 * grid_width),
+                           mode="bilinear", align_corners=False, antialias=True).round().clamp_(0, 255)
+    pixels = pixels.div_(255.0).sub_(0.5).div_(0.5).cpu()
+    vision = collate_vision(list(pixels))
+    ids, mask = tokenize_prompt(tokenizer, row["question"])
+    batch = {
+        "vision": vision.pixel_values[None], "patch_mask": vision.pixel_attention_mask[None],
+        "spatial_shapes": vision.spatial_shapes[None], "text": ids[None], "text_mask": mask[None],
+        "timestamps": torch.tensor([times], dtype=torch.float32),
+        "valid_frame_mask": torch.ones((1, len(times)), dtype=torch.bool),
+    }
+    if not need_targets:
+        return batch
+    if row.get("localized", True):
+        windows = row.get("ranges")
+        if windows is None:
+            windows = ranges[row["sample_id"]]
+        target = project_ranges(times, windows)
+    else:
+        target = [True] * len(times)
+    batch["target_frame_muse"] = torch.tensor([target], dtype=torch.bool)
+    return batch
+
+
+def preference_inputs(batch, row, model, device):
+    vision = model.encode_vision(NaFlexVisionInputs(
+        batch["vision"][0].to(device), batch["patch_mask"][0].to(device),
+        batch["spatial_shapes"][0].to(device),
+    ))
+    text = model.encode_text(batch["text"].to(device), batch["text_mask"].to(device))
+    spatial = torch.tensor([row["target_spatial"]], dtype=torch.bool)
+    temporal = torch.tensor([row["target_frame_temporal"]], dtype=torch.bool)
+    frames, patches = batch["patch_mask"].shape[1:]
+    if spatial.shape != (1, frames // 2, patches) or temporal.shape != (1, frames):
+        raise ValueError(f"Preference targets do not match the sampled geometry for {row['sample_id']}")
+    return {"vision": vision.hidden.float()[None].cpu(), "patch_mask": batch["patch_mask"],
+            "text": text.hidden.float().cpu(), "text_mask": text.attention_mask.cpu(),
+            "timestamps": batch["timestamps"], "target_spatial": spatial, "target_frame_temporal": temporal}
 
 
 def materialize(records, output):
-    import torch
-
-    targets = {}
-    count = 0
-    for count, (index, sample) in enumerate(records, start=1):
-        for name, values in sample.items():
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise FileExistsError(f"Output must be empty: {output}")
+    marker = output / ".incomplete"
+    marker.touch(exist_ok=False)
+    count, fractions = 0, {}
+    for count, sample in enumerate(records, start=1):
+        for name, value in sample.items():
             if name.startswith("target_"):
-                pos, neg = targets.get(name, (0.0, 0.0))
-                mean = values.double().mean().item()
-                targets[name] = (pos + mean, neg + (1.0 - mean))
-        temporary = output / f"{index:08}.tmp"
-        torch.save({name: values.unsqueeze(0) for name, values in sample.items()}, temporary)
-        temporary.rename(temporary.with_suffix(".pt"))
-    if not count or not targets:
-        raise ValueError("No supervised rows")
-    return {"samples": count, "class_mass": {
-        name: {"positive": pos, "negative": neg, "pos_weight": neg / pos if pos else None}
-        for name, (pos, neg) in targets.items()
-    }}
+                fractions.setdefault(name, []).append(value.double().mean().item())
+        torch.save(sample, output / f"{count:08}.pt")
+    if not count:
+        raise ValueError("Input contains no samples for this split")
+    class_mass = {}
+    for name, values in fractions.items():
+        positive, negative = math.fsum(values), math.fsum(1 - value for value in values)
+        class_mass[name] = {"positive": positive, "negative": negative,
+                            "pos_weight": negative / positive if positive else None}
+    (output / "batches.json").write_text(json.dumps({"samples": count, "class_mass": class_mass}, indent=2) + "\n")
+    marker.unlink()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("spatial", "raw", "summaries", "preference"))
-    parser.add_argument("--expr", type=Path, required=True)
+    parser.add_argument("mode", choices=("spatial", "raw", "preference"))
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--plan", type=Path)
-    source.add_argument("--labels", type=Path, help="Final label file for the preference split")
-    parser.add_argument("--sha256", "--plan-sha256", dest="sha256", required=True)
+    source.add_argument("--corpus", type=Path, help="Spatial corpus built with the data CLI")
+    source.add_argument("--roster", type=Path, help="Portable JSONL of selected rows")
+    parser.add_argument("--image-roots", type=Path, help="Spatial image root mapping")
+    parser.add_argument("--ranges", type=Path, help="Pinned temporal range snapshot")
     parser.add_argument("--split", choices=("train", "validation"), required=True)
-    parser.add_argument("--inventory", type=Path, help="Relocated copy of the exact inventory from the plan")
-    parser.add_argument("--ranges", type=Path, help="Verified local Hugging Face core snapshot")
-    parser.add_argument("--media-map", type=Path, help="JSON mapping archived paths to local paths")
-    parser.add_argument("--resize-device", default="cuda", choices=("cuda", "cpu"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.mode != "raw" and (args.inventory or args.ranges or args.media_map):
-        parser.error("--inventory, --ranges, and --media-map apply to raw input only")
-    if args.output.exists() and any(args.output.iterdir()):
-        parser.error("--output must be empty or absent")
-    expr = args.expr.resolve(strict=True)
-    verify_checkout(expr)
-    sys.path[:0] = [str(expr), str(expr / "exprs/M6.3.4_relevance_training")]
-    if args.labels:
-        if args.mode != "preference":
-            parser.error("--labels applies to preference batches only")
-        module = load_module(expr / "exprs/M6.13/data.py", "reproduction_preference_data")
-        records = module.PreferenceDataset(args.labels, args.sha256)
-        if records.source.labels.payload["split"] != args.split:
-            raise ValueError("Preference labels belong to a different split")
-    elif args.mode == "spatial":
-        if args.split != "train":
-            parser.error("Use the original spatial validation worker for held-out AP")
-        records = spatial_batches(expr / "exprs", args.plan, args.sha256)
-    elif args.mode == "raw":
-        plan = bound_json(args.plan, args.sha256)
-        if (plan.get("model_version"), plan.get("pooling"), plan.get("objective")) != (
-            "V1", "mean", "original_muse_frame_bce"
-        ) or "summary_cache" in plan:
-            parser.error("Raw input requires the V1 original-Muse mean plan")
-        records = raw_inputs(expr / "exprs", plan, args.split, args.ranges,
-                             args.media_map, args.resize_device, args.inventory)
-    else:
-        plan = bound_json(args.plan, args.sha256)
-        records = native_batches(expr / "exprs", plan, args.split, args.mode)
-    args.output.mkdir(exist_ok=True, parents=True)
-    pending = args.output / ".incomplete"
-    pending.touch(exist_ok=False)
-    report = materialize(records if args.mode == "raw" else enumerate(records), args.output)
-    report.update({"source_sha256": args.sha256, "split": args.split, "mode": args.mode})
-    (args.output / "batches.json").write_text(json.dumps(report, indent=2) + "\n")
-    pending.unlink()
-    print(json.dumps(report, indent=2))
+    if args.corpus and args.mode != "spatial":
+        parser.error("--corpus applies to spatial inputs")
+    if args.mode == "spatial" and not args.image_roots:
+        parser.error("Spatial inputs require --image-roots")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    rows = (spatial_rows(args.corpus, args.split) if args.corpus
+            else (row for row in json_rows(args.roster) if row["split"] == args.split))
+    tokenizer = load_tokenizer()
+    autocast = torch.autocast("cuda", dtype=torch.bfloat16) if device.type == "cuda" else nullcontext()
+    with torch.inference_mode(), flash_attention(), autocast:
+        if args.mode == "spatial":
+            roots = json.loads(args.image_roots.read_text())
+            model = load_model().to(device).eval()
+            records = spatial_inputs(rows, roots, args.split, tokenizer, model, device)
+        else:
+            ranges = accepted_ranges(args.ranges) if args.ranges else {}
+            if args.mode == "preference":
+                model = load_model()
+                model.vision_encoder.layers = model.vision_encoder.layers[:6]
+                model.text_encoder = Siglip2TextPrefix(model.text_encoder)
+                model.to(device).eval()
+                records = (preference_inputs(video_inputs(row, tokenizer, ranges, device, need_targets=False), row, model, device)
+                           for row in rows)
+            else:
+                records = (video_inputs(row, tokenizer, ranges, device) for row in rows)
+        materialize(records, args.output)
 
 
 if __name__ == "__main__":

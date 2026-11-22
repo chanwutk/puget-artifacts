@@ -23,27 +23,31 @@ separate scoring heads. The temporal path reads spatial frame summaries.
 | Temporal pretraining | M6.11 V1 original-Muse mean, epoch 4 |
 | Preference fine-tuning | M6.13 V1L, epoch 4 |
 
-The [development loader](transfers/README.md) uses the private experiment
-checkpoints from the source checkout. The public loader will be added when
-the release checkpoints have their own Hub repositories.
+Load the matching Puget weights and tokenizer with
+`from puget.checkpoints import load_pruner`. For example:
+
+```python
+from puget.checkpoints import load_pruner
+
+pruner, tokenizer = load_pruner("temporal-pft", device="cuda")
+```
+
+Use `spatial`, `temporal`, or `temporal-pft`. The loader accepts the pinned
+Hub weights or a local Puget export with `local_dir`.
 
 `PugetPruner` accepts a `TemporalPrunerBatch` of NaFlex input
 patches, masks, native grid shapes, chunked question tokens, and decoded frame
 timestamps. It returns raw scores and validity masks on the two-frame cube grid.
-The development loader runs CUDA scoring under BF16 autocast. Build the
+The loader runs CUDA scoring under BF16 autocast. Build the
 batch on CPU, then call `batch.to("cuda")` to check the patch mask before
 transfer. Temporal scoring requires unpadded frames and patches. The
 spatial-only scorer keeps prompt queries across bounded 512-frame vision
-chunks, matching the original evaluation backend. The paper's sparse Qwen encoder and
+chunks, across frames. The paper's sparse Qwen encoder and
 evaluation runner are separate from this package.
 
-The [checkpoint transfer tools](transfers/README.md) convert the existing files
-and compare the converted model against the original scorer. Original Hub
-download and checkpoint conversion are implemented in `transfers/`.
-
-The core model uses PyTorch attention. The development loader and training CLI
+The core model uses PyTorch attention. The loader and training CLI
 apply the paper's FlashAttention policy to unmasked calls. Set
-`STOVE_ENFORCE_FA=0` to let PyTorch select the backend for those entry points.
+`PUGET_ENFORCE_FA=0` to let PyTorch select the backend for those entry points.
 Stages 2 and 3 apply activation checkpointing to the trainable layers and
 validate unpadded inputs in the CPU collator. Stage 2 supports live towers,
 complete frozen tower outputs, or cached frame summaries. Stage 3 reads the frozen vision and text prefixes,
@@ -59,7 +63,7 @@ and replay, frozen tower caches, Qwen verification, and training each stage.
 
 ## Prepared-batch trainer
 
-The standalone runner uses the original training modules and losses with
+The trainer uses the stage-specific modules and losses with
 prepared tensor batches. Each `.pt` file is one prebatched, tensor-only
 dictionary with these keys:
 
@@ -72,17 +76,15 @@ dictionary with these keys:
 | 3 | `vision`, `patch_mask`, `text`, `text_mask`, `timestamps`, `target_spatial`, `target_frame_temporal` |
 
 Stage 1 takes frozen spatial features. Stage 2 selects its input with
-`--temporal-input`. Stage 3 uses the original block-six vision
-prefix caches and frozen text-prefix features in 64-token chunks. Stages 2 and 3 use the development
-loader from the source checkout. Pass the selected checkpoint from the preceding
-stage with `--initial` or use the pinned original checkpoint. Supply class
-weights computed from the training split.
+`--temporal-input`. Stage 3 uses block-six vision prefix caches and frozen
+text-prefix features in 64-token chunks. Stages 2 and 3 can initialize from
+the preceding stage's Trainer checkpoint or a local Puget export via
+`--initial`. Omit the argument to load the pinned Hub weights. Compute
+positive class weights from the training split.
 
 ```bash
 python -m puget.training.train --help
 ```
 
-The runner applies the stage-specific learning rates, schedules, and freezing
-rules. For historical batching, distributed launch, and validation-driven checkpoint
-selection, use the original recipes in the reproduction guides. See `SOURCE_MAP.tsv` for source
-provenance.
+Use the reproduction guides to prepare held-out batches, evaluate the saved
+checkpoints, and export the best model.

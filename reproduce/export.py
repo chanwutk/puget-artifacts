@@ -1,95 +1,71 @@
-"""Stage a native experiment checkpoint locally, by path or validation metric."""
+"""Export Puget weights from a Trainer checkpoint or a validation report."""
 
 import argparse
 import json
 import math
 from pathlib import Path
-import subprocess
-import sys
+from tempfile import TemporaryDirectory
 
-from .batches import load_module
-from .run import digest, STEPS, verify_checkout
+from safetensors.torch import load_file, save_file
 
+from puget.checkpoints import TRANSFER_FORMAT, video_weights
 
-VIDEO_METRICS = {
-    "temporal": ("m611-validation-result-v1", "temporal_loss", "original_muse_frame_bce"),
-    "preference": ("m613-validation-result-v1", "loss", "independent_spatial_temporal_bce"),
-}
+from .run import digest
+
+STAGES = {"spatial": (1, "macro_ap"), "temporal": (2, "loss"), "temporal-pft": (3, "loss")}
 
 
-def best_video_checkpoint(stage, plan_path, results):
-    schema, metric, objective = VIDEO_METRICS[stage]
-    plan_sha = digest(plan_path)
-    plan = json.loads(plan_path.read_text())
-    if plan["objective"] != objective:
-        raise ValueError(f"Training plan objective differs from {stage}")
-    run_dir = Path(plan["output_dir"]).resolve()
-    candidates = {}
-    for path in sorted(results.glob("epoch_*.json")):
-        result = json.loads(path.read_text())
-        metadata, scores = result["metadata"], result["views"]["all"]
-        if (result["schema_version"] != schema
-                or metadata["run_plan_sha256"] != plan_sha
-                or metadata["validation_inventory_sha256"] != plan["validation_data"]["sha256"]
-                or scores["sample_count"] != plan["validation_sample_count"]):
-            raise ValueError(f"Different run or incomplete validation in {path}")
-        epoch, step = int(metadata["epoch"]), int(metadata["step"])
-        loss = scores[metric]
-        checkpoint = Path(metadata["checkpoint"]).resolve()
-        if (epoch < 0 or step < 0 or epoch in candidates or not math.isfinite(loss) or loss < 0
-                or checkpoint != run_dir / f"checkpoint-{step}"):
-            raise ValueError(f"Invalid or duplicate checkpoint validation in {path}")
-        candidates[epoch] = loss, checkpoint, metadata["checkpoint_model_sha256"]
-    if not candidates:
-        raise ValueError(f"No completed validation results in {results}")
-    best_epoch = min(candidates, key=lambda epoch: (candidates[epoch][0], epoch))
-    _, checkpoint, checksum = candidates[best_epoch]
-    return checkpoint, checksum
+def best_checkpoint(name, report):
+    stage, metric = STAGES[name]
+    data = json.loads(report.read_text())
+    if data["stage"] != stage or not data["checkpoints"]:
+        raise ValueError("Validation report has the wrong stage or no completed checkpoints")
+    candidates = data["checkpoints"]
+    if any(not math.isfinite(item[metric]) for item in candidates):
+        raise ValueError(f"Validation contains a non-finite {metric}")
+    direction = -1 if stage == 1 else 1
+    best = min(candidates, key=lambda item: (direction * item[metric], item["epoch"], item["step"]))
+    path = (report.parent / best["checkpoint"]).resolve()
+    return path, best["model_sha256"]
+
+
+def export_checkpoint(name, checkpoint, output, expected=None):
+    weights = checkpoint / "model.safetensors"
+    checksum = digest(weights)
+    if expected is not None and checksum != expected:
+        raise ValueError("Checkpoint changed since validation")
+    state = load_file(weights, device="cpu")
+    if name == "spatial":
+        if not state or any(not key.startswith("model.head.") for key in state):
+            raise ValueError("Expected spatial Trainer weights under model.head")
+        state = {key.removeprefix("model."): value for key, value in state.items()}
+    else:
+        state = video_weights(state)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists():
+        raise FileExistsError(output)
+    with TemporaryDirectory(dir=output.parent) as staging:
+        temporary = Path(staging) / "weights"
+        temporary.mkdir()
+        model_file = temporary / "model.safetensors"
+        save_file(state, model_file, metadata={"format": "pt"})
+        config = {"format": TRANSFER_FORMAT, "checkpoint": name, "sha256": digest(model_file),
+                  "source_sha256": checksum}
+        (temporary / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+        temporary.rename(output)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("spatial", *VIDEO_METRICS))
-    parser.add_argument("--expr", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path,
-                        help="Local export directory. Spatial writes to its spatial/ subdirectory.")
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--checkpoint", type=Path, help="Native checkpoint directory")
-    source.add_argument("--best", type=Path, help="Spatial selection.json or video validation results directory")
-    parser.add_argument("--plan", type=Path, help="Original training plan for best video checkpoint selection")
-    parser.add_argument("--checkpoint-sha256", help="Model digest for an explicitly selected video checkpoint")
+    parser.add_argument("stage", choices=STAGES)
+    parser.add_argument("--output", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--checkpoint", type=Path)
+    mode.add_argument("--best", type=Path, help="Validation report")
     args = parser.parse_args()
-    is_spatial = args.stage == "spatial"
-    if bool(args.plan) != bool(args.best and not is_spatial):
-        parser.error("--plan is required only when selecting the best video checkpoint")
-    if bool(args.checkpoint_sha256) != bool(args.checkpoint and not is_spatial):
-        parser.error("--checkpoint-sha256 is required only for an explicit video checkpoint")
-
-    expr = args.expr.resolve(strict=True)
-    verify_checkout(expr)
-    original = expr / "exprs"
-    checkpoint, checksum = args.checkpoint, args.checkpoint_sha256
-    if args.best and is_spatial:
-        contract = load_module(original / "M4.9.5_validation/m495/contract.py", "spatial_selection")
-        selection = contract.load_selection(args.best, expected_stage=1)
-        contract.authenticate_selection_payload(selection)
-        checkpoint = Path(selection.checkpoint)
-    elif args.best:
-        checkpoint, checksum = best_video_checkpoint(args.stage, args.plan, args.best)
-
-    if is_spatial:
-        marker = json.loads((checkpoint / "checkpoint.json").read_text())
-        if marker["stage"] != 1:
-            parser.error("Spatial export requires a stage 1 checkpoint")
-        script = original / STEPS["spatial-export"]
-        flags = ["--checkpoint", str(checkpoint.resolve()), "--design", "text_so400m",
-                 "--repo", "puget/spatial", "--staging", str(args.output.resolve())]
-    else:
-        script = original / "M6.11/export_deployment.py"
-        flags = ["--checkpoint", str(checkpoint.resolve()), "--checkpoint-sha256", checksum,
-                 "--output-dir", str(args.output.resolve())]
-    print(f"Exporting {checkpoint}", flush=True)
-    subprocess.run([sys.executable, str(script), *flags], check=True)
+    checkpoint, checksum = best_checkpoint(args.stage, args.best) if args.best else (args.checkpoint, None)
+    export_checkpoint(args.stage, checkpoint, args.output, checksum)
+    print(f"Exported {checkpoint} to {args.output}")
 
 
 if __name__ == "__main__":

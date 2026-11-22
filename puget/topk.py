@@ -1,16 +1,4 @@
-"""Frame-global top-K keep selection (dependency-free).
-
-Relocated 2026-07-08 out of ``methods/siglip2_tile.py`` so the hard
-top-K primitive can be reused by the M2.1 differentiable-top-K estimators
-(``legacy/exprs/M2.1_diff_topk/selection.py``) *without* dragging in the M18Scorer
-/ transformers import chain that ``siglip2_tile`` pulls at module load.
-``siglip2_tile`` re-imports it under its old private name
-(``_frame_global_topk``) so every existing caller (that module + the
-multi-res backend) is unchanged.
-
-This is pure ``torch`` + ``math`` -- no model, no CUDA requirement -- so it
-is importable and unit-testable on the login node / a CPU box.
-"""
+"""Frame-global and grouped top-K keep selection."""
 
 from __future__ import annotations
 

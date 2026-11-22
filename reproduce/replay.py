@@ -70,7 +70,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("categories", "ranges"))
     parser.add_argument("snapshot", type=Path)
-    parser.add_argument("--questions", type=Path, help="Exact M4.3 input JSONL for full category replay")
+    parser.add_argument("--questions", type=Path, help="Question JSONL for full category replay")
     args = parser.parse_args()
     if args.questions:
         if args.kind != "categories":

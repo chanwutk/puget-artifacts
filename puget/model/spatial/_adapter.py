@@ -223,7 +223,7 @@ class NaFlexSpatialAdapter(nn.Module):
 
         Requirements:
             ``text_attention_mask`` is present, and ``text_inputs`` plus that
-            mask satisfy :func:`stove.pruner._model.encode_chunked_text`'s
+            mask satisfy `encode_chunked_text`'s
             shape, dtype, binary-mask, and nonempty-prompt requirements.
 
         """

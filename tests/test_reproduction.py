@@ -2,16 +2,27 @@ import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-import duckdb
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from reproduce.export import best_video_checkpoint, VIDEO_METRICS
-from reproduce.media import download_media
-from reproduce.preference_plan import bind_padding_labels, no_reuse
+import torch
+from safetensors.torch import load_file, save_file
+
+from reproduce.batches import project_ranges
+from reproduce.export import best_checkpoint, export_checkpoint
+from reproduce.preferences import first_stable, temporal_masks
 from reproduce.run import digest
+from reproduce.validate import patch_ap
+from reproduce import temporal_data
+from reproduce.temporal_data import classify, select
+from puget.data.temporal_labels.common import VideoInfo
+from puget.data.temporal_labels.prompting import load_prompts
+from puget.verification.qwen import pack_video
 from reproduce.replay import accepted_ranges, route_rows, rows
 
 
@@ -56,80 +67,89 @@ class ReproductionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Question digest differs"):
                 list(route_rows(root, inputs))
 
-    def test_media_selection_keeps_exact_indexes(self):
+    def test_checkpoint_export_uses_validation_and_checks_the_recorded_digest(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            archive, index = root / "source.tar.gz", root / "archive-index"
-            archive.touch()
-            index.touch()
-            locator = {"kind": "tar_member", "archive_path": "/old/archive",
-                       "archive_index_path": "/old/index"}
-            row = {"row": {"media_locator_json": json.dumps(locator)}}
-            inputs = {"/old/archive": str(archive), "/old/index": str(index)}
-            self.assertEqual(download_media({"examples": [row, row]}, inputs, root), inputs)
+            path = root / "checkpoint-3"
+            path.mkdir()
+            model_file = path / "model.safetensors"
+            save_file({"model.head.test": torch.ones(1)}, str(model_file))
+            report = root / "validation.json"
+            records = [
+                {"checkpoint": path.name, "model_sha256": digest(model_file),
+                 "macro_ap": ap, "loss": loss, "epoch": epoch, "step": epoch}
+                for epoch, ap, loss in [(1, .5, .2), (2, .8, .3), (3, .8, .3)]
+            ]
+            records[2]["checkpoint"] = "checkpoint-4"
+            report.write_text(json.dumps({"stage": 1, "checkpoints": records}))
+            selected, checksum = best_checkpoint("spatial", report)
+            self.assertEqual(selected, path.resolve())
+            export_checkpoint("spatial", selected, root / "weights", checksum)
+            self.assertEqual(list(load_file(root / "weights/model.safetensors")), ["head.test"])
+            self.assertRaisesRegex(ValueError, "Checkpoint changed", export_checkpoint,
+                                   "spatial", path, root / "bad", "0" * 64)
 
-    def test_preference_phase_binds_same_teacher_in_both_splits(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            teacher = {"path": "/teacher", "contract_sha256": "pinned"}
-            inventory = root / "inventory.json"
-            inventory.write_text(json.dumps({"source_export": teacher}))
-            inputs = {}
-            for split in ("train", "validation"):
-                path = root / f"{split}.json"
-                path.write_text(json.dumps({
-                    "split": split, "schema_version": "m611-selected-frame-labels-v2",
-                    "inventory": {"path": str(inventory), "sha256": digest(inventory)},
-                    "sample_count": 2,
-                }))
-                inputs[split] = (path, digest(path))
-            path, checksum = bind_padding_labels(inputs, root)
-            plan = json.loads(path.read_text())
-            self.assertEqual(plan["source_export"], teacher)
-            self.assertEqual(plan["validation_sample_count"], 2)
-            self.assertEqual(bind_padding_labels(inputs, root), (path, checksum))
+    def test_range_projection_and_preference_candidates(self):
+        times = [0, 2, 2, 3, 25, 50]
+        ranges = [{"start_seconds": 2.5, "end_seconds": 3.0}]
+        self.assertEqual(project_ranges(times, ranges), [False, True, True, True, False, False])
+        candidates = list(temporal_masks(times, ranges, 51))
+        self.assertEqual(candidates[0][1].tolist(), [True, True, True])
+        self.assertEqual(first_stable([True, False, True, True]), 2)
+        self.assertIsNone(first_stable([False, False, True]))
 
-    def test_export_selects_by_stage_metric_and_breaks_ties_by_epoch(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            plan = root / "plan.json"
-            for stage, (schema, metric, objective) in VIDEO_METRICS.items():
-                with self.subTest(stage=stage):
-                    plan.write_text(json.dumps({
-                        "objective": objective, "output_dir": str(root / "run"),
-                        "validation_data": {"sha256": "inventory"}, "validation_sample_count": 4,
-                    }))
-                    for epoch, loss in ((1, 0.5), (2, 0.3), (3, 0.3)):
-                        result = {
-                            "schema_version": schema,
-                            "metadata": {
-                                "epoch": str(epoch), "step": str(epoch * 100),
-                                "checkpoint": str(root / "run" / f"checkpoint-{epoch * 100}"),
-                                "checkpoint_model_sha256": f"checkpoint-{epoch}",
-                                "run_plan_sha256": digest(plan),
-                                "validation_inventory_sha256": "inventory",
-                            },
-                            "views": {"all": {
-                                "sample_count": 4, "temporal_loss": 1 / epoch,
-                                "loss": 1 / epoch, metric: loss,
-                            }},
-                        }
-                        (root / f"epoch_{epoch:03}.json").write_text(json.dumps(result))
-                    self.assertEqual(best_video_checkpoint(stage, plan, root),
-                                     (root.resolve() / "run/checkpoint-200", "checkpoint-2"))
-                    result["views"]["all"]["sample_count"] = 3
-                    (root / "epoch_003.json").write_text(json.dumps(result))
-                    with self.assertRaisesRegex(ValueError, "incomplete validation"):
-                        best_video_checkpoint(stage, plan, root)
+    def test_temporal_candidates_keep_all_llava_and_the_longest_marathon(self):
+        question = {"sample_id": "llava", "question": "What happens at 0:42?"}
+        reply = SimpleNamespace(text=json.dumps({
+            "category": "timestamp", "subtype": "provided_media_timestamp",
+            "evidence": ["at 0:42"], "timestamp_anchors": [{"text": "0:42", "mode_hint": "file_timeline"}],
+        }))
+        route = classify(question, SimpleNamespace(respond=lambda **kwargs: reply))
+        rows = [
+            {**question, "dataset": "llava_video_178k"},
+            {"sample_id": "short", "dataset": "videomarathon", "duration_seconds": 4},
+            {"sample_id": "long", "dataset": "videomarathon", "duration_seconds": 18},
+        ]
+        selected = select(rows, {"llava": route, "short": route, "long": route}, per_kind=1)
+        self.assertEqual([row["sample_id"] for row in selected], ["llava", "long"])
 
-    def test_scratch_preference_join_preserves_every_target(self):
-        with duckdb.connect() as connection:
-            self.assertEqual(no_reuse(connection, []), [])
-            result = connection.execute(
-                "SELECT * FROM (VALUES ('one'), ('two')) AS targets(example_id) "
-                "WHERE example_id NOT IN (SELECT example_id FROM reused)"
-            ).fetchall()
-            self.assertEqual(result, [("one",), ("two",)])
+    def test_distillation_accepts_only_after_masked_video_votes(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            intervals = [{"start_seconds": 1., "end_seconds": 2.}]
+            proposal = json.dumps({"ranges": [{**intervals[0], "evidence": "the ball appears"}]})
+            answers = iter(["B"] * 3 + ["A"] * 3 + [proposal] + ["A"] * 3)
+            uploads, deletes = [], []
+            client = SimpleNamespace(
+                respond=lambda **kwargs: SimpleNamespace(text=next(answers)),
+                upload=lambda path: (uploads.append(str(path)) or str(path), None),
+                delete_file=deletes.append,
+            )
+            info = VideoInfo(10., 64, 64, "2/1")
+            row = {"sample_id": "one", "video": "/unused.mp4", "question": "Where is the ball?",
+                   "choices": {"A": "Here", "B": "There"}, "answer": "A",
+                   "route": {"category": "relative_segment", "subtype": "middle"}}
+            with patch.object(temporal_data, "canonicalize_video", return_value=(root / "dense.mp4", "", info)), \
+                 patch.object(temporal_data, "render_mask", return_value=("masked", info)):
+                label = temporal_data.distill(row, load_prompts(temporal_data.PROMPTS), client, root)
+            self.assertEqual(label["training_ranges"], intervals)
+            self.assertEqual(deletes, uploads[::-1])
+
+    def test_qwen_keeps_the_full_coarse_stream_when_fine_is_empty_for_a_cube(self):
+        base = np.array([1, 9, 9, 9, 9, 2, 9, 9, 9, 9, 3], dtype=np.int64)
+        coarse = np.ones((2, 1, 1), dtype=bool)
+        fine = np.zeros((2, 2, 2), dtype=bool)
+        fine[0, 1, 1] = True
+        ids, positions, stream = pack_video(
+            base, 9, [coarse, fine], [torch.tensor([[10.], [20.]]), torch.tensor([[99.]])],
+        )
+        self.assertEqual(ids.tolist(), [1, 9, 9, 2, 9, 3])
+        self.assertEqual(stream.flatten().tolist(), [10., 99., 20.])
+        self.assertEqual(tuple(positions.shape), (3, 1, len(ids)))
+
+    def test_patch_ap_is_tie_invariant(self):
+        self.assertEqual(patch_ap(torch.tensor([1., 1.]), torch.tensor([True, False])), .5)
+        self.assertIsNone(patch_ap(torch.ones(2), torch.zeros(2)))
 
 
 if __name__ == "__main__":

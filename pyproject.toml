@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "puget-artifacts"
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
   "torch==2.12.0",
   "transformers==5.10.1",
@@ -20,10 +20,15 @@ dependencies = [
   "nltk==3.9.4",
   "pycocotools==2.0.11",
   "accelerate==1.13.0",
+  "httpx==0.28.1",
 ]
 
+[project.optional-dependencies]
+video = ["decord==0.6.0"]
+qwen = ["torchvision==0.27.0"]
+
 [tool.setuptools.packages.find]
-include = ["puget*"]
+include = ["puget*", "reproduce*"]
 
 [tool.setuptools.package-data]
 "puget.data" = ["muse_prompts/*.md"]

@@ -366,9 +366,9 @@ def source_root_locator(source_key: str, root: Path) -> dict[str, object]:
     """Encode one discovered root as a host-independent logical locator.
 
     M4.0 deliberately publishes only the recognized release suffix. M4.1
-    resolves that suffix beneath ``$STOVE_DATASETS`` and its parent, the latter
+    resolves that suffix beneath ``$PUGET_DATASETS`` and its parent, the latter
     covering cluster-wide releases such as ``/datasets/COCO/022719`` when
-    ``$STOVE_DATASETS`` is a per-user directory. Publishing both logical base
+    ``$PUGET_DATASETS`` is a per-user directory. Publishing both logical base
     names makes that bounded search explicit without recording either host path.
 
     Args:
