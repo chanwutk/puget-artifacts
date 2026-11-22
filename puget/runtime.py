@@ -12,8 +12,8 @@ from .model.common._attention import attention_backend
 
 @contextmanager
 def flash_attention():
-    """Require FlashAttention for unmasked calls unless STOVE_ENFORCE_FA=0."""
-    if os.environ.get("STOVE_ENFORCE_FA", "1").strip() == "0":
+    """Require FlashAttention for unmasked calls unless PUGET_ENFORCE_FA=0."""
+    if os.environ.get("PUGET_ENFORCE_FA", "1").strip() == "0":
         yield
         return
     token = attention_backend.set(lambda: sdpa_kernel(backends=[SDPBackend.FLASH_ATTENTION]))

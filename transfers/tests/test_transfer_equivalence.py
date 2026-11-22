@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import torch
 
-from transfers.equivalence import assert_bit_equal
+from transfers.tests.equivalence import assert_bit_equal
 from transfers.load import load_pruner
 
 

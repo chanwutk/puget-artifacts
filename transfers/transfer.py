@@ -10,8 +10,8 @@ from pathlib import Path
 from huggingface_hub import CommitOperationAdd, HfApi
 from safetensors.torch import load_file, save_file
 
-from .equivalence import assert_bit_equal, check_scores
-from .load import TRANSFER_FORMAT
+from .tests.equivalence import assert_bit_equal, check_scores
+from puget.checkpoints import TRANSFER_FORMAT
 from .original import (
     REPOS, REVISIONS, original_checkpoint_directory, read_original_state, retained_tensors, verified_file,
 )
@@ -53,7 +53,7 @@ def publish(name, clean):
     return result
 
 
-def convert(name, source, output, expr, device, source_sha256=None):
+def convert(name, source, output, device, source_sha256=None):
     original, path = read_original_state(name, source, source_sha256)
     kept = retained_tensors(original)
     clean = output / "cleaned"
@@ -70,7 +70,7 @@ def convert(name, source, output, expr, device, source_sha256=None):
         "format": TRANSFER_FORMAT, "checkpoint": name, "sha256": digest(result),
         "source_sha256": digest(path), "discarded_tensors": sorted(set(original) - set(kept)),
     })
-    report = check_scores(name, output, expr, original, device)
+    report = check_scores(name, output, original, device)
     write_json(clean / "equivalence.json", report)
     print(json.dumps(report), flush=True)
     return clean
@@ -79,7 +79,6 @@ def convert(name, source, output, expr, device, source_sha256=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", choices=REPOS)
-    parser.add_argument("--expr", type=Path, required=True, help="Original expr checkout")
     parser.add_argument("--source", type=Path, help="Original export directory, or use pinned Hub files")
     parser.add_argument("--source-sha256", help="Trusted digest for a native temporal Trainer export")
     parser.add_argument("--output", type=Path, required=True)
@@ -89,8 +88,7 @@ def main():
     if args.source_sha256 and (args.name == "spatial" or not args.source):
         parser.error("--source-sha256 requires a local native temporal checkpoint")
     source = args.source or original_checkpoint_directory(args.name)
-    clean = convert(args.name, source, args.output, args.expr.resolve(), args.device,
-                    args.source_sha256)
+    clean = convert(args.name, source, args.output, args.device, args.source_sha256)
     if args.publish:
         print(publish(args.name, clean).commit_url, flush=True)
 

@@ -15,7 +15,7 @@ from puget.training._checkpointing import _checkpoint_bound_method, _checkpoint_
 
 class RuntimeTest(unittest.TestCase):
     def test_flash_policy_applies_to_unmasked_calls_and_restores_scope(self):
-        with patch.dict("os.environ", {"STOVE_ENFORCE_FA": "1"}), patch(
+        with patch.dict("os.environ", {"PUGET_ENFORCE_FA": "1"}), patch(
             "puget.runtime.sdpa_kernel", return_value=nullcontext()
         ) as kernel:
             with attention_context():
