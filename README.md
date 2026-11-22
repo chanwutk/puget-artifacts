@@ -12,7 +12,7 @@ pip install -e .
 
 ## One pruner, three checkpoints
 
-The model lives in `puget.model`. All three checkpoints use the same spatial path. The first trains and runs only that path. The second trains the temporal path with the spatial path frozen, and the third fine-tunes both. During joint inference, Puget averages each branch's logits across a pair of adjacent frames, then multiplies the spatial and temporal probabilities. The paths have
+The pruner architecture lives in `puget.model`, with input preprocessing under `puget.model.utils`. All three checkpoints use the same spatial path. The first trains and runs only that path. The second trains the temporal path with the spatial path frozen, and the third fine-tunes both. During joint inference, Puget averages each branch's logits across a pair of adjacent frames, then multiplies the spatial and temporal probabilities. The paths have
 separate scoring heads. The temporal path reads spatial frame summaries.
 
 | Stage | Checkpoint | Hugging Face |
@@ -41,6 +41,12 @@ evaluation runner are separate from this package.
 
 The [checkpoint transfer tools](transfers/README.md) convert the existing files
 and compare the converted model against the original scorer.
+
+The core model uses PyTorch attention. The checkpoint loader and training CLI
+apply the paper's FlashAttention policy to unmasked calls. Set
+`STOVE_ENFORCE_FA=0` to let PyTorch select the backend for those entry points.
+The training objectives apply activation checkpointing when constructing the
+stage 2 and 3 training modules.
 
 ## Data preparation
 
