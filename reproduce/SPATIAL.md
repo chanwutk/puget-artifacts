@@ -90,6 +90,9 @@ changes the roster size. See [BuildConfig](../puget/data/spatial/config.py) for
 the defaults and supported fields. Use a fresh output directory for a changed
 configuration.
 
+Batch preparation uses the frozen SigLIP vision and text towers to compute
+features. Spatial pretraining uses those features to train the pruner head.
+
 ```bash
 IMAGE_ROOTS=/path/to/image-roots.json
 for split in train validation; do

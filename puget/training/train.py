@@ -24,7 +24,7 @@ from .cache import CachedSpatialAdapter
 from .optimizer import build_parameter_groups, OptimizerPeaks
 from .steps import (
     CachedTemporalTrainingModule,
-    HeadStage,
+    SpatialHeadModel,
     SpatialTrainingModule,
     TemporalTrainingModule,
     TowerCachedTemporalTrainingModule,
@@ -81,7 +81,7 @@ def training_config(stage: int, path: Path | None = None) -> TrainingConfig:
     if not isinstance(overrides, dict):
         raise ValueError("Training config must be a JSON object")
     if stage == 1 and "temporal_learning_rate" in overrides:
-        raise ValueError("Stage 1 has no temporal learning rate")
+        raise ValueError("Spatial pretraining has no temporal learning rate")
     return replace(config, **overrides)
 
 
@@ -144,8 +144,8 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
             raise ValueError("Positive-class weights must be finite and positive")
     if stage == 1:
         if spatial_weight is None:
-            raise ValueError("Stage 1 requires the spatial positive weight")
-        head = HeadStage(build_head())
+            raise ValueError("Spatial pretraining requires the spatial positive weight")
+        head = SpatialHeadModel(build_head())
         module = _SpatialBatchModule(head, pos_weight=spatial_weight)
         excluded = _no_decay_parameter_ids(head)
         decay, no_decay = [], []
@@ -194,7 +194,8 @@ class _PreparedTrainer(Trainer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", required=True, type=int, choices=(1, 2, 3))
+    parser.add_argument("--stage", required=True, type=int, choices=(1, 2, 3),
+                        help="1 for spatial pretraining, 2 for temporal pretraining, 3 for preference training")
     parser.add_argument("--batches", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--initial", type=Path, help="Checkpoint from the previous stage or a local model export")
@@ -204,6 +205,8 @@ def main():
     parser.add_argument("--temporal-pos-weight", type=float)
     parser.add_argument("--config", type=Path, help="JSON overrides for the selected training stage")
     args = parser.parse_args()
+    if args.stage == 1 and args.initial is not None:
+        parser.error("--initial applies to temporal pretraining and preference training")
     if args.temporal_input is not None and args.stage != 2:
         parser.error("--temporal-input is specific to stage 2")
     temporal_input = args.temporal_input or "summaries"

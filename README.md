@@ -67,15 +67,15 @@ The trainer uses the stage-specific modules and losses with
 prepared tensor batches. Each `.pt` file is one prebatched, tensor-only
 dictionary with these keys:
 
-| Stage | Batch keys |
+| Objective | Batch keys |
 | --- | --- |
-| 1 | `vision`, `patch_mask`, `spatial_shapes`, `text`, `text_mask`, `target_spatial` |
+| 1, spatial pretraining | `vision`, `patch_mask`, `spatial_shapes`, `text`, `text_mask`, `target_spatial` |
 | 2, summaries | `summaries`, `text`, `timestamps`, `valid_frame_mask`, `text_mask`, `target_frame_muse` |
 | 2, raw | `vision` (packed NaFlex pixels), `patch_mask`, `spatial_shapes`, `text` (chunked IDs), `text_mask`, `timestamps`, `valid_frame_mask`, `target_frame_muse` |
 | 2, towers | `vision` (complete frozen features), `patch_mask`, `text` (complete frozen features), `text_mask`, `timestamps`, `valid_frame_mask`, `target_frame_muse` |
 | 3 | `vision`, `patch_mask`, `text`, `text_mask`, `timestamps`, `target_spatial`, `target_frame_temporal` |
 
-Stage 1 takes frozen spatial features. Stage 2 selects its input with
+Spatial pretraining uses features from both frozen SigLIP towers. Stage 2 selects its input with
 `--temporal-input`. Stage 3 uses block-six vision prefix caches and frozen
 text-prefix features in 64-token chunks. Stages 2 and 3 can initialize from
 the preceding stage's Trainer checkpoint or a local Puget export via

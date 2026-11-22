@@ -55,7 +55,8 @@ def metrics(module, batches, stage, temporal_input, device):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", type=int, choices=(1, 2, 3), required=True)
+    parser.add_argument("--stage", required=True, type=int, choices=(1, 2, 3),
+                        help="1 for spatial pretraining, 2 for temporal pretraining, 3 for preference training")
     parser.add_argument("--batches", required=True, type=Path)
     parser.add_argument("--run", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
@@ -64,6 +65,8 @@ def main():
     parser.add_argument("--spatial-pos-weight", type=float)
     parser.add_argument("--temporal-pos-weight", type=float)
     args = parser.parse_args()
+    if args.stage == 1 and args.initial is not None:
+        parser.error("--initial applies to temporal pretraining and preference training")
     batches = PreparedBatches(args.batches)
     module, *_ = build_training(
         args.stage, spatial_weight=args.spatial_pos_weight, temporal_weight=args.temporal_pos_weight,

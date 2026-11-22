@@ -22,8 +22,8 @@ from .video_loss import sample_normalized_weighted_bce
 HEADS = ("spatial", "temporal")
 
 
-class HeadStage(nn.Module):
-    """Stage-1 composition containing only the trainable pruner head.
+class SpatialHeadModel(nn.Module):
+    """Spatial model containing the trainable pruner head.
 
     Attributes:
         head (PrunerHead): Adapter, queries, prompt/patch blocks, and score MLP.
@@ -33,7 +33,7 @@ class HeadStage(nn.Module):
         """Attach the head without either frozen pretrained tower.
 
         Args:
-            head (PrunerHead): Newly initialized or promoted head.
+            head (PrunerHead): Trainable spatial head.
         """
         super().__init__()
         self.head: PrunerHead = head
@@ -59,7 +59,7 @@ class HeadStage(nn.Module):
 class SpatialTrainingModule(nn.Module):
     """Train the spatial head from frozen SigLIP2 features and patch labels."""
 
-    def __init__(self, model: HeadStage, *, pos_weight: float):
+    def __init__(self, model: SpatialHeadModel, *, pos_weight: float):
         super().__init__()
         self.model = model
         self.pos_weight = pos_weight

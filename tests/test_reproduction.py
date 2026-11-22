@@ -189,6 +189,23 @@ class ReproductionTest(unittest.TestCase):
         self.assertEqual(patch_ap(torch.tensor([1., 1.]), torch.tensor([True, False])), .5)
         self.assertIsNone(patch_ap(torch.ones(2), torch.zeros(2)))
 
+    def test_optimizer_rejects_trainable_siglip_towers(self):
+        from puget.training.optimizer import OptimizerPeaks, build_parameter_groups
+
+        for path in ("vision_encoder", "text_encoder", "text_tail"):
+            with self.subTest(path=path):
+                model = torch.nn.Module()
+                model.adapter = torch.nn.Module()
+                owner = model if path == "text_tail" else model.adapter
+                tower = torch.nn.Linear(1, 1)
+                setattr(owner, path, tower)
+                model.temporal_head = torch.nn.Linear(1, 1)
+                peaks = OptimizerPeaks(1e-5, 2e-5)
+                with self.assertRaisesRegex(ValueError, "SigLIP parameters must stay frozen"):
+                    build_parameter_groups(model, peaks)
+                tower.requires_grad_(False)
+                groups = build_parameter_groups(model, peaks)
+                self.assertEqual({group["lr_role"] for group in groups}, {"new_path"})
 
 if __name__ == "__main__":
     unittest.main()

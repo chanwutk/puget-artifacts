@@ -20,7 +20,7 @@ def spatial_start(path: Path | None):
     if state is not None:
         prefix = "model.head."
         if not state or any(not name.startswith(prefix) for name in state):
-            raise ValueError("Expected a stage 1 Trainer checkpoint")
+            raise ValueError("Expected a spatial pretraining checkpoint")
         return load_spatial_weights({name.removeprefix("model."): tensor for name, tensor in state.items()})
     return load_spatial_weights(read_weights("spatial", weights_directory("spatial", path)))
 
