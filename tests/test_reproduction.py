@@ -17,6 +17,7 @@ from reproduce.batches import project_ranges
 from reproduce.export import best_checkpoint, export_checkpoint
 from reproduce.preferences import first_stable, temporal_masks
 from reproduce.run import digest
+from reproduce.roster import spatial_questions, split_questions, temporal_questions
 from puget.training.validate import patch_ap
 from reproduce import temporal_data
 from reproduce.temporal_data import classify, select
@@ -86,6 +87,45 @@ class ReproductionTest(unittest.TestCase):
             (root / "train.parquet").write_bytes(b"corrupted")
             with self.assertRaisesRegex(ValueError, "Checksum differs"):
                 list(rows(root))
+
+    def test_reconstructed_roster_keeps_labels_and_groups_video_aliases(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            labels, categories, qa = [root / name for name in ("labels", "categories", "llava")]
+            for path in (labels, categories, qa):
+                path.mkdir()
+            subset = qa / "subset"
+            subset.mkdir()
+            (subset / "source_mc_qa.json").write_text(json.dumps([
+                {"id": "same", "video": "liwei_youtube_videos/ytb_12345678901.mp4"},
+                {"id": "other", "video": "NextQA/other.mp4"},
+                {"id": "spare", "video": "NextQA/spare.mp4"},
+            ]))
+            self.write_snapshot(categories, [
+                {"sample_id": "subset-same-00000-00", "category": "other_temporal"},
+                {"sample_id": "subset-other-00001-00", "category": "no_temporal"},
+                {"sample_id": "subset-spare-00002-00", "category": "no_temporal"},
+            ])
+            label = {
+                "dataset": "videomarathon", "sample_id": "localized", "source_file": "qa.parquet",
+                "source_record_id": "localized", "source_record_index": None,
+                "video_id": "panda/12345678901.mp4", "video_source": "dataset",
+                "video_archive": None, "training_label": "accepted", "question_only_answerable": False,
+                "training_ranges": [{"start_seconds": 0.5, "end_seconds": 1.0}],
+            }
+            self.write_snapshot(labels, [label, {**label, "sample_id": "discard", "question_only_answerable": True}])
+            temporal = list(temporal_questions(labels))
+            self.assertEqual([row["sample_id"] for row in temporal], ["localized"])
+            self.assertEqual(temporal[0]["ranges"], label["training_ranges"])
+            spatial = spatial_questions(categories, qa, set(), 2)
+            self.assertEqual(spatial[0]["sample_id"], "subset-same-00000-00")
+            self.assertTrue(all(not row["localized"] for row in spatial))
+            combined = temporal + spatial
+            roster = split_questions(combined, 1)
+            self.assertEqual(roster, split_questions(combined[::-1], 1))
+            splits = {row["sample_id"]: row["split"] for row in roster}
+            self.assertEqual(splits["localized"], splits["subset-same-00000-00"])
+            self.assertEqual(set(splits.values()), {"train", "validation"})
 
     def test_route_replay_keeps_anchors_and_checks_question(self):
         with TemporaryDirectory() as directory:

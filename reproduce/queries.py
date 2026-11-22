@@ -8,17 +8,22 @@ import re
 from puget.data.llava import parse_first_turn
 
 
-def llava_rows(root, media):
+def llava_records(root):
     for path in sorted(root.glob("*/*_mc_*.json")):
         for index, record in enumerate(json.loads(path.read_text())):
-            turn = parse_first_turn(record["conversations"])
-            video = record["video"]
-            yield {
-                **media.get(video, {}), "dataset": "llava_video_178k", "video_id": video,
-                "sample_id": f"{path.parent.name}-{record['id']}-{index:05d}-00",
-                "question": turn.question, "question_with_choices": turn.question,
-                "choices": turn.choices, "answer": turn.answer,
-            }
+            sample = f"{path.parent.name}-{record['id']}-{index:05d}-00"
+            yield sample, path.relative_to(root).as_posix(), index, record
+
+
+def llava_rows(root, media):
+    for sample, _, _, record in llava_records(root):
+        turn = parse_first_turn(record["conversations"])
+        video = record["video"]
+        yield {
+            **media.get(video, {}), "dataset": "llava_video_178k", "video_id": video,
+            "sample_id": sample, "question": turn.question, "question_with_choices": turn.question,
+            "choices": turn.choices, "answer": turn.answer,
+        }
 
 
 def video_marathon_rows(parquet, media):

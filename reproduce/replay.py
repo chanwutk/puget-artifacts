@@ -25,16 +25,20 @@ def rows(root, *, columns=None):
                 yield from batch.to_pylist()
 
 
-def accepted_ranges(root):
+def accepted_range_rows(root, *, extra=()):
     fields = ["sample_id", "training_label", "question_only_answerable", "training_ranges"]
-    result = {}
-    for row in rows(root, columns=fields):
+    seen = set()
+    for row in rows(root, columns=[*fields, *extra]):
         if row["training_label"] == "accepted" and row["question_only_answerable"] is False:
             key = row["sample_id"]
-            if not row["training_ranges"] or key in result:
+            if not row["training_ranges"] or key in seen:
                 raise ValueError(f"Invalid or duplicate accepted range record {key}")
-            result[key] = row["training_ranges"]
-    return result
+            seen.add(key)
+            yield row
+
+
+def accepted_ranges(root):
+    return {row["sample_id"]: row["training_ranges"] for row in accepted_range_rows(root)}
 
 
 def route_rows(root, questions):
