@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 
 BASE_MODEL_ID: str = "google/siglip2-base-patch16-naflex"
 SO400M_MODEL_ID: str = "google/siglip2-so400m-patch16-naflex"
-# Match the immutable base revision used by M4.1 corpus-v5.
+# Pin the revision of the base vision tower.
 BASE_REVISION: str = "b53b807d3a2d5e2b3911292f2d69e5341cdc064c"
 # Both SO400M towers and its tokenizer come from this exact NaFlex release.
 SO400M_REVISION: str = "cc24074f717b612951c2dead130904ab9b65a81e"
@@ -14,7 +14,7 @@ SO400M_REVISION: str = "cc24074f717b612951c2dead130904ab9b65a81e"
 
 @dataclass(frozen=True)
 class ModelDesign:
-    """Describe one tower choice while holding the M4.1 head structure fixed.
+    """Describe the released towers and pruner dimensions.
 
     Attributes:
         name (str): Stable experiment cell name.
@@ -26,7 +26,7 @@ class ModelDesign:
         vision_depth (int): Executed pretrained vision prefix length.
         qformer_depth (int): Prompt/patch block count.
         num_queries (int): Learned query count.
-        num_heads (int): Head attention count, held at M4.1's twelve.
+        num_heads (int): Number of attention heads in each pruner block.
     """
 
     name: str

@@ -1,4 +1,4 @@
-"""Exact M4.1 native-NaFlex adapter for the M6.3 temporal pruner."""
+"""Adapt the NaFlex spatial pruner to batches of video frames."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from ..common._video import (
 
 
 def _zero_padding(hidden: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tensor:
-    """Apply M4.1's exact zero-padding operation.
+    """Zero padded states.
 
     Args:
         hidden (torch.Tensor): States with shape ``(..., S, H)``.
@@ -39,8 +39,8 @@ def _zero_padding(hidden: torch.Tensor, valid_mask: torch.Tensor) -> torch.Tenso
     return hidden.masked_fill(~valid_mask.unsqueeze(-1), 0.0)
 
 
-class M41SpatialCore(nn.Module):
-    """Register every inherited M4.1 head tensor except its score head.
+class SpatialCore(nn.Module):
+    """Own the inherited spatial queries and prompt and patch blocks.
 
     Attributes:
         learned_queries (nn.Parameter): Inherited 16-token spatial query bank.
@@ -54,13 +54,13 @@ class M41SpatialCore(nn.Module):
         """Copy the exact source tensors into independently owned modules.
 
         Args:
-            source (nn.Module): Exact M4.1 ``PrunerHead`` instance.
+            source (nn.Module): Restored spatial ``PrunerHead`` instance.
 
         Returns:
             None.
 
         Raises:
-            TypeError: If the source lacks the frozen M4.1 module inventory.
+            TypeError: If the source lacks the required spatial modules.
 
         """
         super().__init__()
@@ -72,7 +72,7 @@ class M41SpatialCore(nn.Module):
             "patch_blocks",
         )
         if any(not hasattr(source, name) for name in required):
-            raise TypeError("source is not an M4.1 PrunerHead")
+            raise TypeError("source does not expose the required spatial head modules")
         copied: nn.Module = copy.deepcopy(source)
         self.num_queries = copied.num_queries
         self.learned_queries: nn.Parameter = cast(nn.Parameter, copied.learned_queries)
@@ -84,17 +84,15 @@ class M41SpatialCore(nn.Module):
         self.patch_blocks: nn.ModuleList = cast(nn.ModuleList, copied.patch_blocks)
 
 
-class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
-    """Adapt the exact M4.1 NaFlex towers and split head to video frames.
+class NaFlexSpatialAdapter(SpatialPrunerAdapter):
+    """Adapt the vision tower, text prefix, and spatial head to video frames.
 
-    The adapter registers its modules under the same names as the M4.1 export
-    below the outer ``adapter.`` prefix. Consequently M6.3.1 can enumerate the
-    mapping without fuzzy key rewriting.
+    The adapter registers its modules under ``adapter.`` for checkpoint loading.
 
     Attributes:
-        vision_encoder (nn.Module): Exact frozen M4.1 NaFlex vision tower.
-        text_encoder (nn.Module): Frozen M4.1 embeddings and text blocks 0--7.
-        head (M41SpatialCore): Exact inherited non-score head tensors.
+        vision_encoder (nn.Module): Frozen SigLIP2 Base NaFlex vision tower.
+        text_encoder (nn.Module): Frozen text encoder or its cached prefix.
+        head (SpatialCore): Exact inherited non-score head tensors.
         hidden_size (int): Fixed hidden width, 768.
         depth (int): Fixed Q-Former depth, eight.
     """
@@ -104,27 +102,25 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         source: Pruner,
         text_prefix: Siglip2TextPrefix,
     ) -> None:
-        """Build a production adapter from one authenticated M4.1 model.
+        """Build an adapter from the spatial pruner.
 
         Args:
-            source (Pruner): Exact loaded native-NaFlex `both` export model.
-            text_prefix (Siglip2TextPrefix): Frozen embeddings and blocks zero
-                through seven extracted from the same source model.
+            source (Pruner): Spatial pruner with its NaFlex vision tower.
+            text_prefix (Siglip2TextPrefix): Text encoder or prefix from the same spatial pruner.
 
         Returns:
             None.
 
         """
         super().__init__()
-        # Candidates must not alias the source model: moving or training a
-        # candidate must never mutate the authenticated M4.1 reference.
+        # Copy the tower so this adapter can move devices independently of the source.
         self.vision_encoder: nn.Module = copy.deepcopy(source.vision_encoder)
         self.text_encoder: nn.Module = text_prefix
         self.vision_encoder.requires_grad_(False)
         self.text_encoder.requires_grad_(False)
         self.vision_encoder.eval()
         self.text_encoder.eval()
-        self.head: M41SpatialCore = M41SpatialCore(source.head)
+        self.head: SpatialCore = SpatialCore(source.head)
         self.hidden_size: int = 768
         self.depth: int = 8
 
@@ -141,7 +137,7 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         Requirements:
             ``vision_inputs`` has shape ``(B,F,P,768)``, ``patch_mask`` has
             shape ``(B,F,P)``, and ``spatial_shapes`` is present with shape
-            ``(B,F,2)``. The M4.1 vision tower returns ``VisionFeatures`` and
+            ``(B,F,2)``. The NaFlex vision tower returns ``VisionFeatures`` and
             preserves the selected rows' patch mask and native spatial shapes.
             All batch tensors and tower parameters share one device.
             When ``assume_no_patch_padding`` is enabled, the CPU input boundary
@@ -195,7 +191,7 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         )
         return SpatialEncoding(original_patches=hidden, refined_patches=hidden)
 
-    def train(self, mode: bool = True) -> M41SpatialPrunerAdapter:
+    def train(self, mode: bool = True) -> NaFlexSpatialAdapter:
         """Set trainable paths while locking the vision tower and text prefix.
 
         Calling ``candidate.train()`` recursively toggles every child module by
@@ -207,7 +203,7 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
             mode (bool): Whether trainable adapter paths should enter train mode.
 
         Returns:
-            M41SpatialPrunerAdapter: This adapter after applying the mode.
+            NaFlexSpatialAdapter: This adapter after applying the mode.
         """
         super().train(mode)
         self.vision_encoder.eval()
@@ -253,7 +249,7 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         encoded_text: EncodedText,
         query_embeddings: torch.Tensor,
     ) -> tuple[torch.Tensor, ...]:
-        """Run the independently owned spatial M4.1 prompt stack.
+        """Run the spatial prompt stack.
 
         Args:
             encoded_text (EncodedText): Frozen text states and mask.
@@ -264,7 +260,7 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
 
         """
         if not self.assume_no_patch_padding:
-            # M4.9 applies the prompt mask without compacting its sequence.
+            # The spatial-only path keeps the padded prompt sequence.
             states = PrunerHead.encode_query(
                 cast(PrunerHead, self.head),
                 TextFeatures(encoded_text.hidden, encoded_text.attention_mask),
@@ -299,10 +295,10 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         spatial_query_states: torch.Tensor,
         patch_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Run M4.1 PatchBlock through its exact post-cross residual hook.
+        """Return the patch states after the cross-attention residual.
 
         Args:
-            layer_index (int): Zero-based M4.1 patch-block index.
+            layer_index (int): Zero-based patch-block index.
             patch_states (torch.Tensor): Refined states ``(B,F,P,768)``.
             spatial_query_states (torch.Tensor): Queries ``(B,16,768)``.
             patch_mask (torch.Tensor): Boolean real-patch mask ``(B,F,P)``.
@@ -342,18 +338,18 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         crossed_patches: torch.Tensor,
         patch_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Run the exact M4.1 PSA and patch-FFN remainder.
+        """Run patch self-attention and the patch feed-forward block.
 
         Args:
-            layer_index (int): Zero-based M4.1 patch-block index.
+            layer_index (int): Zero-based patch-block index.
             crossed_patches (torch.Tensor): Hook states ``(B,F,P,768)``.
             patch_mask (torch.Tensor): Boolean real-patch mask ``(B,F,P)``.
 
         Returns:
-            torch.Tensor: Completed M4.1 block states ``(B,F,P,768)``.
+            torch.Tensor: Completed spatial block states ``(B,F,P,768)``.
 
         Requirements:
-            The selected inherited M4.1 patch block owns its global-PSA
+            The spatial patch block owns its global-PSA
             layer norm, multi-head self-attention, and output dropout modules.
             When ``assume_no_patch_padding`` is enabled, the CPU input
             boundary has verified that every entry of ``patch_mask`` is true.
@@ -397,11 +393,11 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         )
 
 
-class M41PatchScoreHead(PatchScoreHead):
-    """Expose the exact M4.1 score MLP under transfer-compatible key names."""
+class SpatialScoreHead(PatchScoreHead):
+    """Expose the spatial score MLP under its checkpoint key names."""
 
     def __init__(self, source: ScoreHead) -> None:
-        """Deep-copy one M4.1 score head into a separately owned target head.
+        """Copy the spatial score head.
 
         Args:
             source (ScoreHead): Authenticated source score head.
@@ -423,7 +419,7 @@ class M41PatchScoreHead(PatchScoreHead):
         original_patches: torch.Tensor,
         refined_patches: torch.Tensor,
     ) -> torch.Tensor:
-        """Produce exact M4.1 raw logits before the outer padding mask.
+        """Produce spatial logits before the outer padding mask.
 
         Args:
             original_patches (torch.Tensor): Original states ``(B,F,P,768)``.
@@ -449,7 +445,7 @@ def _split_text_encoder(
     """Copy the inherited text tower once, leaving its final four blocks live.
 
     Args:
-        source (Pruner): Authenticated M4.1 model.
+        source (Pruner): Spatial pruner with its full text tower.
 
     Returns:
         tuple[Siglip2TextPrefix, Siglip2TextTail]: Frozen cacheable prefix and

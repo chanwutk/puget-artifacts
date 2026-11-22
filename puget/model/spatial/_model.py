@@ -1,4 +1,4 @@
-"""Compose the existing NaFlex adapters and Q-former into the M4.9 ladder."""
+"""The spatial pruner and its tower-to-head adapters."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from ._layers import PrunerHead, initialize_new_module
 from ..common._types import QueryStates, VisionFeatures
 
 
-class M49Head(PrunerHead):
-    """Reuse all M4.1 blocks with explicit tower-to-head adapters.
+class SpatialHead(PrunerHead):
+    """Adapt SigLIP2 tower features for spatial patch scoring.
 
     Attributes:
         vision_adapter (nn.Module): Identity adapter for the base vision tower.
@@ -40,7 +40,7 @@ class M49Head(PrunerHead):
             ValueError: Raw vision width differs from the pinned design.
         """
         if vision_features.hidden.shape[-1] != RELEASED_DESIGN.vision_width:
-            raise ValueError("raw vision width differs from M4.9 design")
+            raise ValueError("raw vision width differs from the spatial head design")
         projected: torch.Tensor = self.vision_adapter(vision_features.hidden)  # (B,P,H)
         projected = projected.masked_fill(  # (B,P,H)
             ~vision_features.attention_mask.unsqueeze(-1), 0.0
@@ -55,14 +55,14 @@ class M49Head(PrunerHead):
         )
 
 
-def build_head(*, seed: int = 42) -> M49Head:
+def build_head(*, seed: int = 42) -> SpatialHead:
     """Initialize the released spatial head with the original paired seed."""
     with torch.random.fork_rng(devices=[]):
         torch.default_generator.manual_seed(seed)
-        return M49Head()
+        return SpatialHead()
 
 
-class M49Pruner(Pruner):
+class SpatialPruner(Pruner):
     """Compose the released spatial head with the pinned SigLIP2 towers."""
 
     def __init__(self, *, vision_encoder: nn.Module, text_encoder: nn.Module) -> None:

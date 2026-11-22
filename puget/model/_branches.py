@@ -9,8 +9,8 @@ from torch import nn
 
 from .temporal._layers import TemporalBlock
 from .temporal._heads import TemporalRelevanceHead
-from .spatial._adapter import M41PatchScoreHead, M41SpatialPrunerAdapter
-from .temporal._prompt import M41TemporalPromptEncoder
+from .spatial._adapter import SpatialScoreHead, NaFlexSpatialAdapter
+from .temporal._prompt import IndependentTemporalPromptEncoder
 from .common._design import RELEASED_DESIGN
 from .common._video import (
     _compact_text,
@@ -33,16 +33,16 @@ class PugetBranches(nn.Module):
         self,
         *,
         adapter: SpatialPrunerAdapter,
-        temporal_prompt: M41TemporalPromptEncoder | None,
-        spatial_head: M41PatchScoreHead,
+        temporal_prompt: IndependentTemporalPromptEncoder | None,
+        spatial_head: SpatialScoreHead,
         text_tail: nn.Module,
     ) -> None:
         """Take ownership of inherited modules and an independent prompt copy.
 
         Args:
             adapter (SpatialPrunerAdapter): Loaded spatial checkpoint's adapter.
-            temporal_prompt (M41TemporalPromptEncoder): Independently copied prompt.
-            spatial_head (M41PatchScoreHead): Loaded original score MLP.
+            temporal_prompt (IndependentTemporalPromptEncoder): Independently copied prompt.
+            spatial_head (SpatialScoreHead): Loaded original score MLP.
             text_tail (nn.Module): Loaded inherited text suffix.
 
         Returns:
@@ -63,7 +63,7 @@ class PugetBranches(nn.Module):
         num_heads = RELEASED_DESIGN.num_heads
         self.adapter: SpatialPrunerAdapter = adapter.requires_grad_(False)
         self.text_tail: nn.Module = text_tail.requires_grad_(False)
-        self.spatial_head: M41PatchScoreHead = spatial_head.requires_grad_(False)
+        self.spatial_head: SpatialScoreHead = spatial_head.requires_grad_(False)
         self.depth: int = depth
         self.hidden_size: int = hidden_size
         self.num_heads: int = num_heads
@@ -166,7 +166,7 @@ class PugetBranches(nn.Module):
             )
             patches: torch.Tensor = encoding.refined_patches  # (B,F,P,H)
         if not self.summary_poolers:
-            adapter = cast(M41SpatialPrunerAdapter, self.adapter)
+            adapter = cast(NaFlexSpatialAdapter, self.adapter)
             with torch.no_grad():
                 for index, query in enumerate(spatial_queries):
                     patches = adapter.spatial_layer(index, patches, query, batch.patch_mask)

@@ -8,11 +8,11 @@ from torch import nn
 
 from puget.model.towers._vision import NaFlexVisionTail
 from puget.model.common._video import EncodedText, SpatialEncoding, TemporalPrunerBatch
-from puget.model.spatial._adapter import M41SpatialCore, M41SpatialPrunerAdapter
+from puget.model.spatial._adapter import SpatialCore, NaFlexSpatialAdapter
 
 
-class CachedM41SpatialPrunerAdapter(M41SpatialPrunerAdapter):
-    """Reuse M4.1 spatial blocks with cached prefixes and optional live vision.
+class CachedSpatialAdapter(NaFlexSpatialAdapter):
+    """Reuse spatial blocks with cached prefixes and optional live vision.
 
     This adapter preserves every transfer-compatible module name. Only
     ``encode_vision`` and ``encode_text`` change: their batch tensors are
@@ -24,7 +24,7 @@ class CachedM41SpatialPrunerAdapter(M41SpatialPrunerAdapter):
     Attributes:
         vision_encoder (nn.Module): Inert identity or original live vision tail.
         text_encoder (nn.Module): Inert identity for the cached text prefix.
-        head (M41SpatialCore): Inherited trainable spatial prompt/patch core.
+        head (SpatialCore): Inherited trainable spatial prompt/patch core.
         vision_prefix_depth (int): Frozen cache cut, six or eight.
         hidden_size (int): Inherited spatial width, 768 in production.
         depth (int): Inherited spatial-core depth.
@@ -32,12 +32,12 @@ class CachedM41SpatialPrunerAdapter(M41SpatialPrunerAdapter):
     """
 
     def __init__(
-        self, source: M41SpatialPrunerAdapter, *, vision_prefix_depth: int = 8
+        self, source: NaFlexSpatialAdapter, *, vision_prefix_depth: int = 8
     ) -> None:
         """Share one strictly loaded adapter's registered modules.
 
         Args:
-            source (M41SpatialPrunerAdapter): Loaded M6.3.1 adapter.
+            source (NaFlexSpatialAdapter): Restored spatial adapter.
             vision_prefix_depth (int): Keyword-only frozen cache depth; eight
                 preserves v1, while six keeps original blocks seven/eight live.
 
@@ -59,7 +59,7 @@ class CachedM41SpatialPrunerAdapter(M41SpatialPrunerAdapter):
                 raise TypeError("live vision tail requires the original NaFlex encoder")
             self.vision_encoder = NaFlexVisionTail(source.vision_encoder)
         self.text_encoder: nn.Module = nn.Identity()
-        self.head: M41SpatialCore = source.head
+        self.head: SpatialCore = source.head
         self.vision_prefix_depth: int = vision_prefix_depth
         self.hidden_size: int = source.hidden_size
         self.depth: int = source.depth
@@ -93,14 +93,14 @@ class CachedM41SpatialPrunerAdapter(M41SpatialPrunerAdapter):
             hidden = live_hidden.reshape_as(hidden).to(torch.bfloat16)  # (B,F,P,H)
         return SpatialEncoding(original_patches=hidden, refined_patches=hidden)
 
-    def train(self, mode: bool = True) -> CachedM41SpatialPrunerAdapter:
+    def train(self, mode: bool = True) -> CachedSpatialAdapter:
         """Train the retained vision tail while keeping inert cache towers frozen.
 
         Args:
             mode (bool): Whether live adapter paths enter training mode.
 
         Returns:
-            CachedM41SpatialPrunerAdapter: This adapter after applying the mode.
+            CachedSpatialAdapter: This adapter after applying the mode.
         """
         nn.Module.train(self, mode)
         self.text_encoder.eval()

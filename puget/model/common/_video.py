@@ -96,15 +96,13 @@ class JointPrunerOutput:
 
 
 class SpatialPrunerAdapter(nn.Module, ABC):
-    """Typed boundary around the inherited M4.1 spatial implementation.
+    """Interface between the spatial path and video pruner.
 
     A production adapter owns the frozen vision tower and text prefix,
     inherited spatial query embeddings, spatial prompt blocks, and eight
     spatial patch blocks. The assembled pruner separately owns the shared
     trainable text tail.
-    Splitting a patch block at the cross-attention/pool hook is intentional: it
-    exposes exactly the architectural boundary frozen by M6.3.0 without
-    copying or approximating any inherited operation.
+    The temporal path reads frame summaries after patch cross-attention.
 
     Attributes:
         assume_no_patch_padding (bool): Runtime-only all-real frame/patch
@@ -226,7 +224,7 @@ class TemporalPromptEncoder(nn.Module, ABC):
 
 
 class PatchScoreHead(nn.Module, ABC):
-    """Interface for a spatial or joint M4.1-compatible patch score head."""
+    """Interface for patch scoring."""
 
     @abstractmethod
     def forward(
@@ -270,7 +268,7 @@ class _TemporalPrunerBase:
         """Keep decoder-clock frame timestamps and derive final cube validity.
 
         Args:
-            batch (TemporalPrunerBatch): Exact M6.3 batch.
+            batch (TemporalPrunerBatch): Video patch inputs and frame timestamps.
 
         Requirements:
             ``patch_mask`` must be a ``torch.bool`` tensor shaped ``(B, F, P)``
@@ -309,7 +307,7 @@ class _TemporalPrunerBase:
         logits: torch.Tensor,
         patch_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Mean adjacent frame logits onto M7.2.1's cube-patch grid.
+        """Average adjacent frame logits onto the cube-patch grid.
 
         Args:
             logits (torch.Tensor): Candidate frame logits ``(B,F,P)``.

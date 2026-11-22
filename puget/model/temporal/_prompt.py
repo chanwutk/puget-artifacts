@@ -12,20 +12,20 @@ from ..common._prompt import _prompt_forward
 from ..common._video import EncodedText, TemporalPromptEncoder
 
 
-class M41TemporalPromptEncoder(TemporalPromptEncoder):
-    """Own an independent M4.1-initialized temporal question path.
+class IndependentTemporalPromptEncoder(TemporalPromptEncoder):
+    """Encode temporal queries with their own prompt weights.
 
     Attributes:
-        text_adapter (nn.Linear): Independent copy of M4.1's text adapter.
+        text_adapter (nn.Linear): Independent copy of the spatial text adapter.
         prompt_input_dropout (nn.Dropout): Independent prompt-input dropout.
         prompt_blocks (nn.ModuleList): Independent copies of all prompt blocks.
     """
 
     def __init__(self, source: nn.Module) -> None:
-        """Copy only the M4.1 modules executed by the temporal prompt path.
+        """Copy the spatial modules used by the temporal prompt path.
 
         Args:
-            source (nn.Module): Authenticated M4.1 ``PrunerHead`` instance.
+            source (nn.Module): Spatial ``PrunerHead`` instance.
 
         Returns:
             None.
@@ -40,7 +40,7 @@ class M41TemporalPromptEncoder(TemporalPromptEncoder):
             "prompt_blocks",
         )
         if any(not hasattr(source, name) for name in required):
-            raise TypeError("source is not an M4.1 PrunerHead")
+            raise TypeError("source does not expose the required prompt modules")
         self.text_adapter: nn.Linear = copy.deepcopy(
             cast(nn.Linear, source.text_adapter)
         )

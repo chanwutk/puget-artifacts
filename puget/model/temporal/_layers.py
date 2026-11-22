@@ -12,10 +12,10 @@ from ..common._attention import (
 )
 from ._rope import ContinuousTimeRoPE
 
-# Match every dropout site in the canonical M4.1 pruner blocks.
+# Use the same dropout rate as the spatial blocks.
 _DROPOUT_PROBABILITY: float = 0.1
 
-# Match M4.1's BERT/InstructBLIP-style scratch initialization.
+# Standard deviation for the temporal weight initializer.
 _INITIALIZER_STD: float = 0.02
 
 
@@ -224,7 +224,7 @@ class TemporalBlock(nn.Module):
     """
 
     def __init__(self, hidden_size: int = 768, num_heads: int = 12) -> None:
-        """Build a full M4.1-style temporal block.
+        """Build a temporal attention block.
 
         Args:
             hidden_size (int): Positive residual width; defaults to 768.
@@ -267,7 +267,7 @@ class TemporalBlock(nn.Module):
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
-        """Apply M4.1's BERT/InstructBLIP-style initialization in place.
+        """Initialize the temporal block parameters in place.
 
         Returns:
             None.

@@ -1,4 +1,4 @@
-"""Independent M6.13 spatial/temporal heads with detached per-layer frame taps.
+"""Preference fine-tuning with detached spatial frame summaries.
 
 Shapes use B videos, F frames, P patches, H channels and C=F/2 cubes. The
 inherited towers are frozen; only spatial BCE updates the spatial Q-Former.
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import cast
 
 import torch
-from .spatial._adapter import M41SpatialCore
+from .spatial._adapter import SpatialCore
 from .common._video import (
     _compact_text,
     _TemporalPrunerBase,
@@ -46,14 +46,14 @@ class SpatialTemporalPruner(nn.Module):
     """Continue both trained readouts without temporal gradients into spatial work.
 
     Attributes:
-        source (PugetBranches): Fully restored M6.11 E4 components.
+        source (PugetBranches): Restored spatiotemporal pruner components.
     """
 
     def __init__(self, source: PugetBranches) -> None:
         """Retain all restored values and enable only the two supervised paths.
 
         Args:
-            source (PugetBranches): Full original-Muse mean5E E4 state.
+            source (PugetBranches): Restored temporal-pretraining checkpoint.
         Returns:
             None.
         Requirements:
@@ -62,8 +62,8 @@ class SpatialTemporalPruner(nn.Module):
         """
         super().__init__()
         self.source: PugetBranches = source.requires_grad_(False)
-        core: M41SpatialCore = cast(
-            M41SpatialCore, source.adapter.get_submodule("head")
+        core: SpatialCore = cast(
+            SpatialCore, source.adapter.get_submodule("head")
         )
         core.requires_grad_(True)
         source.spatial_head.requires_grad_(True)
@@ -92,7 +92,7 @@ class SpatialTemporalPruner(nn.Module):
         """
         super().train(mode)
         # The source train() deliberately forces spatial modules to
-        # eval. Re-enable only M6.13's supervised spatial core and score head.
+        # eval. Re-enable the supervised spatial core and score head.
         self.source.adapter.get_submodule("head").train(mode)
         self.source.spatial_head.train(mode)
         self.source.adapter.get_submodule("vision_encoder").eval()

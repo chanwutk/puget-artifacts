@@ -143,7 +143,7 @@ class Siglip2TextEncoder(nn.Module):
     ) -> torch.Tensor:
         """Run embeddings and all text blocks except the live final four.
 
-        This is the cache boundary used by M6.3. The final four blocks
+        The cache ends before the final four blocks. Those blocks
         and the final layer norm deliberately remain outside the cache so they
         can receive gradients during relevance training.
 
@@ -179,7 +179,7 @@ class Siglip2TextPrefix(nn.Module):
         """Take ownership of the cacheable prefix of a full text encoder.
 
         Args:
-            source (Siglip2TextEncoder): Strictly loaded M4.1 text encoder.
+            source (Siglip2TextEncoder): Full SigLIP2 text encoder.
 
         Returns:
             None.
@@ -228,8 +228,7 @@ class Siglip2TextPrefix(nn.Module):
 class Siglip2TextTail(nn.Module):
     """Own and run the final four trainable SigLIP2 text blocks.
 
-    The module consumes flattened cached prefix states because M6.3 stores one
-    variable-length record per question. It restores the original independent
+    The cache stores one flattened prefix record per question. It restores the original independent
     64-token chunks before attention, then flattens them again for the two
     question-query paths.
 
@@ -245,7 +244,7 @@ class Siglip2TextTail(nn.Module):
         register the same four layer objects in two model trees.
 
         Args:
-            source (Siglip2TextEncoder): Strictly loaded M4.1 text encoder.
+            source (Siglip2TextEncoder): Full SigLIP2 text encoder.
 
         Returns:
             None.

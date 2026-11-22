@@ -42,7 +42,7 @@ def chunk_content_tokens(
             tokens.
     """
     if chunk_length != 64 or max_chunks != 16:
-        raise ValueError("M4.1 text contract is fixed at chunk_length=64/max_chunks=16")
+        raise ValueError("The text input contract is fixed at chunk_length=64/max_chunks=16")
     content_capacity: int = chunk_length - 1
     if len(content_token_ids) > content_capacity * max_chunks:
         raise ValueError("prompt exceeds the 1,008-content-token cap")

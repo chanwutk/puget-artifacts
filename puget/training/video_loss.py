@@ -1,4 +1,4 @@
-"""Exact sample-normalized three-head M6.3.4 objective."""
+"""Sample-normalized video relevance losses."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def recompute_class_mass_rows(
 
     This is the runtime authentication path for a complete selected label view.
     Keeping only one scalar fraction per row avoids padding variable geometries,
-    while :func:`math.fsum` exactly matches M6.3.3's manifest producer.
+    while :func:`math.fsum` exactly matches the label-manifest calculation.
 
     Args:
         rows (Iterable[tuple[torch.Tensor, torch.Tensor]]): Target/valid pairs,
@@ -125,7 +125,7 @@ def require_matching_mass(
 
     Args:
         recomputed (ClassMass): Mass derived from exact training rows.
-        declared (ClassMass): M6.3.3 manifest mass.
+        declared (ClassMass): label-manifest mass.
         atol (float): Absolute comparison tolerance.
 
     Returns:
@@ -138,7 +138,7 @@ def require_matching_mass(
         abs(recomputed.positive - declared.positive) > atol
         or abs(recomputed.negative - declared.negative) > atol
     ):
-        raise ValueError("recomputed class mass differs from M6.3.3 manifest")
+        raise ValueError("recomputed class mass differs from label manifest")
 
 
 def sample_normalized_weighted_bce(

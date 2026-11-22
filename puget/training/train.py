@@ -17,7 +17,7 @@ from puget.model.temporal._only import TemporalOnlyPruner
 from puget.runtime import flash_attention
 from puget.weights import build_source, checkpoint_directory, load_spatial, load_temporal_source
 
-from .cache import CachedM41SpatialPrunerAdapter
+from .cache import CachedSpatialAdapter
 from .optimizer import build_parameter_groups, OptimizerPeaks
 from .steps import CachedTemporalTrainingModule, HeadStage, SpatialTrainingModule, TrainingModule, _no_decay_parameter_ids
 
@@ -70,7 +70,7 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
         path = checkpoint_directory("spatial", local_dir=initial)
         source = build_source(load_spatial(path))
         # Stage 2 consumes the post-vision mean caches and already-encoded text.
-        source.adapter = CachedM41SpatialPrunerAdapter(source.adapter, vision_prefix_depth=6)
+        source.adapter = CachedSpatialAdapter(source.adapter, vision_prefix_depth=6)
         source.adapter.requires_grad_(False)
         module = CachedTemporalTrainingModule(TemporalOnlyPruner(source), pos_weight=temporal_weight)
         groups = build_parameter_groups(source, OptimizerPeaks(1e-5, 1e-5))
@@ -79,7 +79,7 @@ def build_training(stage, *, spatial_weight=None, temporal_weight=None, initial=
         raise ValueError("Stage 3 requires both spatial and temporal positive weights")
     path = checkpoint_directory("temporal", local_dir=initial)
     source = load_temporal_source("temporal", path)
-    source.adapter = CachedM41SpatialPrunerAdapter(source.adapter, vision_prefix_depth=6)
+    source.adapter = CachedSpatialAdapter(source.adapter, vision_prefix_depth=6)
     source.adapter.assume_no_patch_padding = True
     module = TrainingModule(SpatialTemporalPruner(source),
                             pos_weights={"spatial": spatial_weight, "temporal": temporal_weight})

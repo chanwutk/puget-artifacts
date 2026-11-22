@@ -1,4 +1,4 @@
-"""Scratch-initialized prompt, patch, and scoring blocks for M4.1."""
+"""Spatial patch blocks and relevance scoring."""
 
 from __future__ import annotations
 

@@ -185,7 +185,7 @@ def collate_summaries(
         ValueError: Microbatch differs from the fixed one-video contract.
     """
     if len(samples) != 1:
-        raise ValueError("M6.11 summary training requires microbatch one")
+        raise ValueError("Temporal pretraining on cached summaries requires microbatch size one")
     return {name: tensor.unsqueeze(0) for name, tensor in samples[0].items()}
 
 

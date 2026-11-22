@@ -122,7 +122,7 @@ class Pruner(nn.Module):
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
     ) -> TextFeatures:
-        """Encode text only through the frozen M6.3 cache boundary.
+        """Encode text only through the frozen text prefix.
 
         Args:
             input_ids (torch.Tensor): IDs shaped ``(B,C,64)``.
@@ -134,7 +134,7 @@ class Pruner(nn.Module):
 
         Requirements:
             ``text_encoder`` is the matched :class:`Siglip2TextEncoder` loaded
-            by :meth:`from_pretrained` or an authenticated M4.1 export.
+            by the spatial pruner constructor.
         """
         text_encoder: Siglip2TextEncoder = cast(Siglip2TextEncoder, self.text_encoder)
         return encode_chunked_text(

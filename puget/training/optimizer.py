@@ -1,4 +1,4 @@
-"""Differential-learning-rate AdamW groups for M6.3.4."""
+"""AdamW groups with separate learning rates for each training path."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ OPTIMIZER_GROUP_NAMES: frozenset[str] = frozenset(
 )
 
 # These modules belong to the new temporal/joint path. The temporal prompt
-# stack starts as an exact M4.1 copy but trains independently at the new-path LR.
+# stack starts as a copy of the spatial prompt stack but trains independently at the new-path LR.
 _NEW_PATH_PREFIXES: tuple[str, ...] = (
     "temporal_prompt.",
     "temporal_queries",
@@ -58,7 +58,7 @@ class OptimizerPeaks:
     """Per-role peak learning rates.
 
     Attributes:
-        inherited (float): Peak for inherited/shared M4.1 parameters.
+        inherited (float): Peak for inherited spatial parameters.
         new_path (float): Peak for temporal, joint and learned-summary parameters.
         text_tail (float): Peak for the shared final four text blocks.
         vision_tail (float | None): Peak for live vision blocks seven and eight;
@@ -129,7 +129,7 @@ def build_parameter_groups(
 ) -> list[AdamWParameterGroup]:
     """Build AdamW cells from model ownership and HF decay rules.
 
-    Hugging Face supplies its standard bias/normalization exclusion. M6.3 adds
+    Hugging Face excludes bias and normalization parameters. The pruner adds
     the query exclusions and the inherited
     versus newly allocated learning-rate axis.
 

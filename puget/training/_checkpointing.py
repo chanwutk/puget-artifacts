@@ -1,4 +1,4 @@
-"""Shared hierarchical activation-checkpointing policy for M6.3 training."""
+"""Activation checkpointing for pruner training."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from torch.utils.checkpoint import checkpoint
 
 def _checkpoint_module(module: nn.Module) -> None:
     """Checkpoint one sublayer while preserving state-dict names."""
-    if module.__dict__.get("_m63_checkpointed_forward") is True:
+    if module.__dict__.get("_puget_checkpointed_forward") is True:
         return
     original_forward: Callable[..., object] = module.forward
 
@@ -38,9 +38,9 @@ def _checkpoint_module(module: nn.Module) -> None:
         )
 
     # ``nn.Module.__call__`` reads the instance's current forward callable.
-    # Keeping the module itself in place preserves authenticated M6.3.1 names.
+    # Keeping the module itself in place preserves state-dict names.
     module.forward = checkpointed_forward  # type: ignore[method-assign]
-    module.__dict__["_m63_checkpointed_forward"] = True
+    module.__dict__["_puget_checkpointed_forward"] = True
 
 
 def _checkpoint_bound_method(module: nn.Module, method_name: str) -> None:
@@ -56,7 +56,7 @@ def _checkpoint_bound_method(module: nn.Module, method_name: str) -> None:
     Raises:
         TypeError: The named attribute is not callable.
     """
-    marker_name: str = f"_m63_checkpointed_{method_name.removeprefix('_')}"
+    marker_name: str = f"_puget_checkpointed_{method_name.removeprefix('_')}"
     if module.__dict__.get(marker_name) is True:
         return
     original_method: object = getattr(module, method_name)

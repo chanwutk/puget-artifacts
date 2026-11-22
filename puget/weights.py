@@ -14,10 +14,10 @@ from ._pretrained import load_model, load_tokenizer
 from .model.common._design import BASE_REVISION, SO400M_REVISION
 from .model.common._video import SpatialEncoding, TemporalPrunerBatch
 from .model.spatial._adapter import (
-    M41PatchScoreHead, M41SpatialPrunerAdapter, _split_text_encoder,
+    SpatialScoreHead, NaFlexSpatialAdapter, _split_text_encoder,
 )
 from .model._branches import PugetBranches
-from .model.temporal._prompt import M41TemporalPromptEncoder
+from .model.temporal._prompt import IndependentTemporalPromptEncoder
 from .runtime import FlashAttentionPruner
 
 REPOS = {
@@ -63,7 +63,7 @@ def verified_file(path: Path, digest: str) -> Path:
     return path
 
 
-class _RawVisionAdapter(M41SpatialPrunerAdapter):
+class _RawVisionAdapter(NaFlexSpatialAdapter):
     """Preserve the deployment path’s BF16 boundary after the vision tower."""
 
     def encode_vision(self, batch: TemporalPrunerBatch) -> SpatialEncoding:
@@ -84,8 +84,8 @@ def build_source(spatial, *, use_temporal: bool = True):
     adapter.assume_no_patch_padding = use_temporal
     return PugetBranches(
         adapter=adapter,
-        temporal_prompt=M41TemporalPromptEncoder(adapter.head) if use_temporal else None,
-        spatial_head=M41PatchScoreHead(spatial.head.score_head), text_tail=tail,
+        temporal_prompt=IndependentTemporalPromptEncoder(adapter.head) if use_temporal else None,
+        spatial_head=SpatialScoreHead(spatial.head.score_head), text_tail=tail,
     )
 
 
@@ -98,7 +98,7 @@ def _restore_spatial_head(model, state):
 
 
 def load_spatial(directory: Path):
-    """Restore the published M4.9 Stage 1 head onto the pinned public towers."""
+    """Restore the published spatial-pretraining head onto the pinned public towers."""
     clean = directory / "cleaned"
     if (clean / "config.json").is_file():
         model = load_model()

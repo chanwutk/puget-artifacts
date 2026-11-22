@@ -207,7 +207,7 @@ def _prompt_forward(
     """Run one independently owned prompt stack on valid text tokens only.
 
     Args:
-        text_adapter (nn.Linear): This path's copied M4.1 text projection.
+        text_adapter (nn.Linear): This path's copy of the text projection.
         prompt_input_dropout (nn.Dropout): This path's input dropout.
         prompt_blocks (nn.ModuleList): This path's copied prompt blocks.
         encoded_text (EncodedText): Frozen text states and mask.

@@ -10,7 +10,7 @@ import torch
 from .model.towers._text import Siglip2TextEncoder
 from .model.towers._vision import NaFlexVisionEncoder
 from .model.common._design import BASE_MODEL_ID, BASE_REVISION, SO400M_REVISION, RELEASED_DESIGN
-from .model.spatial._model import M49Pruner
+from .model.spatial._model import SpatialPruner
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizerBase
@@ -32,7 +32,7 @@ def _revision(model_id: str, base_revision: str, so400m_revision: str) -> str:
     """
     revision: str = base_revision if model_id == BASE_MODEL_ID else so400m_revision
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
-        raise ValueError("M4.9 requires a full immutable Hugging Face commit")
+        raise ValueError("Tower revisions must be full immutable Hugging Face commits")
     return revision
 
 
@@ -40,15 +40,15 @@ def load_model(
     *,
     so400m_revision: str = SO400M_REVISION,
     base_revision: str = BASE_REVISION,
-) -> M49Pruner:
+) -> SpatialPruner:
     """Load only the requested tower sources and verify their architecture.
 
     Args:
         so400m_revision (str): Resolved immutable SO400M commit.
-        base_revision (str): Immutable M4.1 base source commit.
+        base_revision (str): Immutable SigLIP2 Base vision commit.
 
     Returns:
-        M49Pruner: Full model; caller selects device, freezing and stage.
+        SpatialPruner: Full model; caller selects device, freezing and stage.
 
     Raises:
         ValueError: Revision or checkpoint dimensions differ from the design.
@@ -73,9 +73,9 @@ def load_model(
         vision.config.hidden_size != design.vision_width
         or text.config.hidden_size != design.text_width
     ):
-        raise ValueError("pretrained tower widths differ from the M4.9 design")
+        raise ValueError("pretrained tower widths differ from the released design")
     if text.config.num_hidden_layers != 27:
-        raise ValueError("pretrained text depth differs from the M4.9 design")
+        raise ValueError("pretrained text depth differs from the released design")
 
     def mask_builder(hidden: torch.Tensor, valid: torch.Tensor) -> torch.Tensor | None:
         """Build the installed HF NaFlex bidirectional mask.
@@ -94,7 +94,7 @@ def load_model(
             ),
         )
 
-    return M49Pruner(
+    return SpatialPruner(
         vision_encoder=NaFlexVisionEncoder(
             vision, mask_builder=mask_builder
         ),
@@ -120,7 +120,7 @@ def load_tokenizer(
     from transformers import AutoTokenizer
 
     design = RELEASED_DESIGN
-    # Use full untruncated tokenization; M4.1's chunk helper owns EOS/padding.
+    # Use full untruncated tokenization; the prompt chunking helper owns EOS/padding.
     # https://huggingface.co/docs/transformers/main_classes/tokenizer
     return AutoTokenizer.from_pretrained(
         design.text_model_id,
