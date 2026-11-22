@@ -137,7 +137,7 @@ python -m puget.training.validate --stage 1 --run "$WORK/spatial-run" \
 
 Set `GPUS_PER_NODE` to the number of GPUs you want to use on one machine.
 The spatial recipe uses an effective batch size of 256 views. To keep that
-batch size with four GPUs, pass `--config /path/to/training.json` to the
+batch size with 4 GPUs, pass `--config /path/to/training.json` to the
 training command and put `{"gradient_accumulation": 64}` in that file.
 
 Export a specific checkpoint by pointing at its directory. For the best
