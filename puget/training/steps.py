@@ -9,10 +9,13 @@ import torch
 import torch.distributed as dist
 from torch import nn
 
-from puget.preference import SpatialTemporalOutput, SpatialTemporalPruner
-from puget.model._image import PrunerHead, QueryStates, TextFeatures, VisionFeatures
-from puget.model._temporal import TemporalFrameOutput, TemporalOnlyPruner, TemporalPrunerBatch
+from puget.model._preference import SpatialTemporalOutput, SpatialTemporalPruner
+from puget.model._spatial_layers import PrunerHead
+from puget.model._types import QueryStates, TextFeatures, VisionFeatures
+from puget.model._temporal_only import TemporalFrameOutput, TemporalOnlyPruner
+from puget.model._video import TemporalPrunerBatch
 
+from ._checkpointing import _checkpoint_bound_method, _checkpoint_module
 from .spatial_loss import masked_bce_per_sample
 from .video_loss import sample_normalized_weighted_bce
 
@@ -100,7 +103,9 @@ class TemporalTrainingModule(nn.Module):
         self.model: TemporalOnlyPruner = model
         self.pos_weight: float = pos_weight
         if activation_checkpointing:
-            model.enable_activation_checkpointing()
+            _checkpoint_module(model.source.temporal_prompt)
+            for block in model.source.temporal_blocks:
+                _checkpoint_module(block)
 
     def forward(self, **inputs: torch.Tensor) -> dict[str, torch.Tensor]:
         """Supervise exact sampled frames, not selected-mask or OR-pooled cube labels.
@@ -218,7 +223,13 @@ class TrainingModule(nn.Module):
         self.pos_weights: dict[str, float] = dict(pos_weights)
         self._metrics: list[torch.Tensor] = []  # Each: (2,)
         if activation_checkpointing:
-            model.enable_activation_checkpointing()
+            for block in model.source.adapter.head.prompt_blocks:
+                _checkpoint_module(block)
+            _checkpoint_bound_method(model, "_spatial_layer")
+            _checkpoint_module(model.source.spatial_head)
+            _checkpoint_module(model.source.temporal_prompt)
+            for block in model.source.temporal_blocks:
+                _checkpoint_module(block)
 
     def forward(self, **inputs: torch.Tensor) -> dict[str, torch.Tensor]:
         """Calculate two sample-normalized BCEs, with no joint/fusion objective.

@@ -10,12 +10,8 @@ from dataclasses import dataclass
 from typing import cast
 
 import torch
-from puget.model._activation_checkpointing import (
-    _checkpoint_bound_method,
-    _checkpoint_module,
-)
-from puget.model._spatial_adapter import M41SpatialCore
-from puget.model._video import (
+from ._spatial_adapter import M41SpatialCore
+from ._video import (
     _compact_text,
     _TemporalPrunerBase,
     _Timing,
@@ -24,8 +20,8 @@ from puget.model._video import (
     SpatialEncoding,
     TemporalPrunerBatch,
 )
-from puget.model._branches import PugetBranches
-from puget.model import probability_product_logits
+from ._branches import PugetBranches
+from ._inference import probability_product_logits
 from torch import nn
 
 
@@ -136,23 +132,6 @@ class SpatialTemporalPruner(nn.Module):
             layer_index, crossed, patch_mask
         )
         return refined, summary
-
-    def enable_activation_checkpointing(self) -> None:
-        """Reuse non-reentrant checkpointing only for active trainable operations.
-
-        Returns:
-            None.
-        """
-        core: M41SpatialCore = cast(
-            M41SpatialCore, self.source.adapter.get_submodule("head")
-        )
-        for block in core.prompt_blocks:
-            _checkpoint_module(block)
-        _checkpoint_bound_method(self, "_spatial_layer")
-        _checkpoint_module(self.source.spatial_head)
-        _checkpoint_module(self.source.temporal_prompt)
-        for block in self.source.temporal_blocks:
-            _checkpoint_module(block)
 
     def forward(self, batch: TemporalPrunerBatch) -> SpatialTemporalOutput:
         """Run towers once, then independent spatial and temporal scoring.

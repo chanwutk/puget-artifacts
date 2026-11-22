@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from ._activation_checkpointing import _checkpoint_module
 from ._video import _TemporalPrunerBase, _Timing, EncodedText, TemporalPrunerBatch
 from ._branches import PugetBranches
 
@@ -50,20 +49,6 @@ class TemporalOnlyPruner(nn.Module):
         super().__init__()
         self.source: PugetBranches = source
         self.train()
-
-    def enable_activation_checkpointing(self) -> None:
-        """Checkpoint trainable temporal operations.
-
-        Returns:
-            None.
-
-        Requirements:
-            Enable after creating Trainer/DDP.
-            Frozen spatial work is never recomputed by backward.
-        """
-        _checkpoint_module(self.source.temporal_prompt)
-        for block in self.source.temporal_blocks:
-            _checkpoint_module(block)
 
     def forward(self, batch: TemporalPrunerBatch) -> TemporalFrameOutput:
         """Predict every frame without running any part of the patch-score MLP.

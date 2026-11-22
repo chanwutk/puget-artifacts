@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from puget.model._backbones import NaFlexVisionTail
-from puget.model._temporal import EncodedText, SpatialEncoding, TemporalPrunerBatch
+from puget.model._video import EncodedText, SpatialEncoding, TemporalPrunerBatch
 from puget.model._spatial_adapter import M41SpatialCore, M41SpatialPrunerAdapter
 
 

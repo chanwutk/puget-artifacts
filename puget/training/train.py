@@ -10,10 +10,12 @@ import torch
 from torch.utils.data import Dataset
 from transformers import Trainer, TrainingArguments, set_seed
 
-from puget.preference import SpatialTemporalPruner
-from puget.model._image import TextFeatures, VisionFeatures
-from puget.model._spatial import build_head, get_design
-from puget.model._temporal import TemporalOnlyPruner
+from puget.model._preference import SpatialTemporalPruner
+from puget.model._types import TextFeatures, VisionFeatures
+from puget.model._design import get_design
+from puget.model._spatial_model import build_head
+from puget.model._temporal_only import TemporalOnlyPruner
+from puget.runtime import flash_attention
 from puget.weights import build_source, checkpoint_directory, load_spatial, load_temporal_source
 
 from .cache import CachedM41SpatialPrunerAdapter
@@ -125,7 +127,8 @@ def main():
                                data_collator=_single_batch, optimizers=(optimizer, None))
     # These objectives normalize by sample, and do not consume HF item counts.
     trainer.model_accepts_loss_kwargs = False
-    trainer.train()
+    with flash_attention():
+        trainer.train()
 
 
 if __name__ == "__main__":

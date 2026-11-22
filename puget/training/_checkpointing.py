@@ -3,27 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import AbstractContextManager
 from typing import cast
 
 import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
-from puget.model._backbones import _tower_attention_context
 
-
-def _checkpoint_module(module: nn.Module, *, tower_attention: bool = False) -> None:
-    """Checkpoint one sublayer without changing parameter/state-dict names.
-
-    Args:
-        module (nn.Module): Expensive directly invoked model sublayer.
-        tower_attention (bool): Keyword-only HF tower block flag; re-enter its
-            mask-dependent Flash context during forward and recomputation.
-
-    Returns:
-        None.
-    """
+def _checkpoint_module(module: nn.Module) -> None:
+    """Checkpoint one sublayer while preserving state-dict names."""
     if module.__dict__.get("_m63_checkpointed_forward") is True:
         return
     original_forward: Callable[..., object] = module.forward
@@ -41,33 +29,11 @@ def _checkpoint_module(module: nn.Module, *, tower_attention: bool = False) -> N
         if not module.training or not torch.is_grad_enabled():
             return original_forward(*args, **kwargs)
         checkpoint_call: Callable[..., object] = cast(Callable[..., object], checkpoint)
-        context_options: dict[str, object] = {}
-        if tower_attention:
-            encoder_mask: torch.Tensor | None = cast(  # (N,1,P,P) or None
-                torch.Tensor | None, args[1]
-            )
-
-            def tower_contexts() -> tuple[
-                AbstractContextManager[None], AbstractContextManager[None]
-            ]:
-                """Create matching HF attention contexts for both checkpoint passes.
-
-                Returns:
-                    tuple[AbstractContextManager[None], AbstractContextManager[None]]:
-                        Forward and backward-recomputation attention contexts.
-                """
-                return (
-                    _tower_attention_context(attention_mask=encoder_mask),
-                    _tower_attention_context(attention_mask=encoder_mask),
-                )
-
-            context_options["context_fn"] = tower_contexts
         return checkpoint_call(
             original_forward,
             *args,
             use_reentrant=False,
             preserve_rng_state=True,
-            **context_options,
             **kwargs,
         )
 

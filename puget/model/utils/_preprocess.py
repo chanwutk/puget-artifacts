@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from ._types import (
+from .._types import (
     GlobalTileGeometry,
     NaFlexVisionInputs,
     Patch32VisionInputs,

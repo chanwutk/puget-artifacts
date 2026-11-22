@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
-
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from puget.model._flash import (
-    required_flash_attention_backend,
-    required_flash_cross_attention,
+from ._attention import (
+    attention_context,
+    cross_attention,
 )
 from ._rope import ContinuousTimeRoPE
 
@@ -119,7 +117,7 @@ class RotarySelfAttention(nn.Module):
             hidden (torch.Tensor): Normalized frame states ``(B, F, H)``.
             frame_timestamps (torch.Tensor): Physical seconds ``(B, F)``.
             valid_frame_mask (torch.Tensor | None): Boolean valid-frame mask
-                ``(B, F)``, or ``None`` for unpadded, Flash-enforced attention.
+                ``(B, F)``, or ``None`` for unpadded attention.
             rope_factors (tuple[torch.Tensor, torch.Tensor] | None): Optional
                 shared FP32 cosine/sine factors shaped ``(B, 1, F, D/2)``.
 
@@ -148,11 +146,7 @@ class RotarySelfAttention(nn.Module):
         attention_mask: torch.Tensor | None = (  # (B,1,1,F), or None
             None if valid_frame_mask is None else valid_frame_mask[:, None, None, :]
         )
-        with (
-            required_flash_attention_backend()
-            if attention_mask is None
-            else nullcontext()
-        ):
+        with attention_context(attention_mask):
             attended: torch.Tensor = F.scaled_dot_product_attention(  # (B,h,F,D)
                 query,
                 key,
@@ -219,8 +213,7 @@ class TemporalBlock(nn.Module):
         hidden_size (int): Residual feature width ``H``.
         num_heads (int): Number of attention heads.
         cross_layernorm (nn.LayerNorm): Frame pre-norm for cross-attention.
-        cross_attention (nn.MultiheadAttention): Frame-to-query attention;
-            FlashAttention is mandatory on CUDA.
+        cross_attention (nn.MultiheadAttention): Frame-to-query attention.
         cross_output_dropout (nn.Dropout): Cross-attention residual dropout.
         self_layernorm (nn.LayerNorm): Frame pre-norm for temporal attention.
         self_attention (RotarySelfAttention): Timestamp-aware frame attention.
@@ -317,7 +310,7 @@ class TemporalBlock(nn.Module):
             frame_timestamps (torch.Tensor): Continuous physical seconds ``(B, F)``.
             valid_frame_mask (torch.Tensor): Boolean real-frame mask ``(B, F)``.
             assume_no_frame_padding (bool): Omit the attention mask and enforce
-                Flash when the caller guarantees every frame is real; skip
+                unmasked attention when every frame is real; skip
                 residual padding writes too. Defaults to ``False``.
             rope_factors (tuple[torch.Tensor, torch.Tensor] | None): Optional
                 shared FP32 cosine/sine factors shaped ``(B, 1, F, D/2)``.
@@ -338,7 +331,7 @@ class TemporalBlock(nn.Module):
 
         """
         normalized_frame: torch.Tensor = self.cross_layernorm(frame_states)  # (B,F,H)
-        cross_output: torch.Tensor = required_flash_cross_attention(  # (B, F, H)
+        cross_output: torch.Tensor = cross_attention(  # (B, F, H)
             self.cross_attention,
             normalized_frame,
             temporal_query_states,

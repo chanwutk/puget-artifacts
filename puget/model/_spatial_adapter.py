@@ -8,23 +8,14 @@ from typing import cast
 import torch
 from torch import nn
 
-from puget.model._image import (
-    NaFlexVisionInputs,
-    Pruner,
-    PrunerConfig,
-    PrunerHead,
-    Siglip2TextEncoder,
-    Siglip2TextPrefix,
-    Siglip2TextTail,
-    TextFeatures,
-    VisionFeatures,
+from ._backbones import Siglip2TextEncoder, Siglip2TextPrefix, Siglip2TextTail
+from ._spatial_layers import PatchBlock, PromptBlock, PrunerHead, ScoreHead
+from ._types import NaFlexVisionInputs, PrunerConfig, TextFeatures, VisionFeatures
+from ._attention import (
+    cross_attention,
+    self_attention,
 )
-from puget.model._spatial_layers import PatchBlock, PromptBlock, ScoreHead
-from puget.model._flash import (
-    required_flash_cross_attention,
-    required_flash_self_attention,
-)
-from puget.model._spatial_core import encode_chunked_text
+from ._spatial_core import Pruner, encode_chunked_text
 from ._video import (
     _compact_text,
     EncodedText,
@@ -78,8 +69,7 @@ def _prompt_forward(
         same batch, dtype, and device as the encoded text.
 
         Padding is removed after the text tower, so its learned positions and
-        EOS tokens are unchanged. Each video's compact prompt uses unmasked
-        Flash attention. Training uses one video per rank; larger batches run
+        EOS tokens are unchanged. Each video's compact prompt uses unmasked attention. Training uses one video per rank; larger batches run
         independently per row instead of introducing padding again.
     """
     compact_text: tuple[torch.Tensor, ...] = (
@@ -473,7 +463,7 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         )
         block: PatchBlock = cast(PatchBlock, self.head.patch_blocks[layer_index])
         normalized: torch.Tensor = block.cross_layernorm(patch)  # (B*F,P,H)
-        delta: torch.Tensor = required_flash_cross_attention(  # (B*F, P, H)
+        delta: torch.Tensor = cross_attention(  # (B*F, P, H)
             block.cross_attention,
             normalized,
             query,
@@ -527,7 +517,7 @@ class M41SpatialPrunerAdapter(SpatialPrunerAdapter):
         psa_input: torch.Tensor = psa_layernorm(patch)  # (B*F,P,H)
         psa_delta: torch.Tensor
         if self.assume_no_patch_padding or bool(valid.all()):
-            psa_delta = required_flash_self_attention(patch_self_attention, psa_input)
+            psa_delta = self_attention(patch_self_attention, psa_input)
         else:
             psa_delta, _ = patch_self_attention(
                 psa_input,

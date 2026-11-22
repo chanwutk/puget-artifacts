@@ -10,14 +10,14 @@ import torch
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
 
-from .model import PugetPruner
-from .model._spatial import BASE_REVISION, SO400M_REVISION, load_model, load_tokenizer
-from .model._temporal import SpatialEncoding, TemporalPrunerBatch
+from ._pretrained import load_model, load_tokenizer
+from .model._design import BASE_REVISION, SO400M_REVISION
+from .model._video import SpatialEncoding, TemporalPrunerBatch
 from .model._spatial_adapter import (
     M41PatchScoreHead, M41SpatialPrunerAdapter, M41TemporalPromptEncoder, _split_text_encoder,
 )
 from .model._branches import PugetBranches
-from .training.steps import HeadStage
+from .runtime import FlashAttentionPruner
 
 REPOS = {
     "spatial": "puget/spatial",
@@ -89,12 +89,20 @@ def build_source(spatial, *, use_temporal: bool = True):
     )
 
 
+def _restore_spatial_head(model, state):
+    if not state or any(not key.startswith("head.") for key in state):
+        raise ValueError("Expected the original spatial head.* namespace")
+    model.head.load_state_dict(
+        {key.removeprefix("head."): tensor for key, tensor in state.items()}, strict=True
+    )
+
+
 def load_spatial(directory: Path):
     """Restore the published M4.9 Stage 1 head onto the pinned public towers."""
     clean = directory / "cleaned"
     if (clean / "config.json").is_file():
         model = load_model("text_so400m")
-        HeadStage(model.head).load_state_dict(read_transferred("spatial", clean), strict=True)
+        _restore_spatial_head(model, read_transferred("spatial", clean))
         return model
     config = json.loads((directory / "config.json").read_text())
     if (config.get("stage"), config.get("epoch")) != (1, 13):
@@ -103,8 +111,7 @@ def load_spatial(directory: Path):
         raise ValueError("The spatial tower revisions differ from the paper")
     policy = verified_file(directory / "policy.pt", config["policy_sha256"])
     model = load_model("text_so400m")
-    HeadStage(model.head).load_state_dict(torch.load(policy, map_location="cpu", weights_only=True),
-                                        strict=True)
+    _restore_spatial_head(model, torch.load(policy, map_location="cpu", weights_only=True))
     return model
 
 
@@ -167,4 +174,5 @@ def load_pruner(name: str, *, revision: str | None = None, local_dir: Path | Non
         source = build_source(load_spatial(directory), use_temporal=False)
     else:
         source = load_temporal_source(name, directory)
-    return PugetPruner(source).to(device).requires_grad_(False).eval(), load_tokenizer("text_so400m")
+    model = FlashAttentionPruner(source).to(device).requires_grad_(False).eval()
+    return model, load_tokenizer("text_so400m")

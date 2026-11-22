@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from ._flash import required_flash_cross_attention, required_flash_self_attention
+from ._attention import cross_attention, self_attention
 from ._types import QueryStates, TextFeatures, VisionFeatures
 
 # Regularization is fixed to the InstructBLIP-style value selected in M4.1.
@@ -169,7 +169,7 @@ class PromptBlock(nn.Module):
         normalized: torch.Tensor = self.prompt_layernorm(hidden)  # (B, K+T, H)
         attended: torch.Tensor
         if prompt_mask is None:
-            attended = required_flash_self_attention(self.self_attention, normalized)
+            attended = self_attention(self.self_attention, normalized)
         else:
             attended, _ = self.self_attention(
                 normalized,
@@ -208,14 +208,13 @@ class PatchBlock(nn.Module):
 
     Attributes:
         cross_layernorm (nn.LayerNorm): Patch-query pre-norm.
-        cross_attention (nn.MultiheadAttention): Patch-to-query attention;
-            FlashAttention is mandatory on CUDA.
+        cross_attention (nn.MultiheadAttention): Patch-to-query attention.
         psa_layernorm (nn.LayerNorm | None): Optional PSA pre-norm.
         patch_self_attention (nn.MultiheadAttention | None): Optional global PSA.
         patch_ffn_layernorm (nn.LayerNorm): Patch FFN pre-norm.
         patch_ffn (FeedForward): Terminal patch feed-forward branch.
         assume_no_patch_padding (bool): CPU-authenticated all-real patch flag;
-            skips GPU scalar reads when selecting unmasked FlashAttention.
+            skips GPU scalar reads when selecting unmasked attention.
     """
 
     def __init__(self, dimensions: _Dimensions, *, use_psa: bool) -> None:
@@ -275,7 +274,7 @@ class PatchBlock(nn.Module):
             torch.Tensor: Refined patch states with shape ``(B, P, H)``.
         """
         normalized_patch: torch.Tensor = self.cross_layernorm(patch)  # (B, P, H)
-        cross_output: torch.Tensor = required_flash_cross_attention(  # (B, P, H)
+        cross_output: torch.Tensor = cross_attention(  # (B, P, H)
             self.cross_attention,
             normalized_patch,
             query,
@@ -290,9 +289,7 @@ class PatchBlock(nn.Module):
             psa_input: torch.Tensor = self.psa_layernorm(patch)  # (B, P, H)
             psa_output: torch.Tensor
             if self.assume_no_patch_padding or bool(patch_mask.all().item()):
-                # The helper also defeats MHA's inference fast path, which
-                # bypasses SDPA and its required FlashAttention backend guard.
-                psa_output = required_flash_self_attention(
+                psa_output = self_attention(
                     self.patch_self_attention, psa_input
                 )
             else:

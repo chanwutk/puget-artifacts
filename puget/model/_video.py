@@ -108,7 +108,7 @@ class SpatialPrunerAdapter(nn.Module, ABC):
 
     Attributes:
         assume_no_patch_padding (bool): Runtime-only all-real frame/patch
-            contract for Flash attention and shape-only vision/position paths.
+            contract for unmasked attention and shape-only vision/position paths.
             The CPU input boundary establishes it; text padding is independent.
             Default preserves masking.
     """

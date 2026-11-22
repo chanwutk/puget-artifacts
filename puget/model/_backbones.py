@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from typing import Any, cast, TypeAlias
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ._flash import (
-    flash_attention_is_enforced,
-    FlashAttentionComponent,
-    required_flash_attention_backend,
-)
+from ._attention import attention_context
 from ._types import (
     GlobalTileGeometry,
     NaFlexVisionInputs,
@@ -66,69 +61,11 @@ def _run_text_layers(
         torch.Tensor: States after ``layers[start:stop]``.
     """
     encoder_mask: torch.Tensor | None = mask_builder(hidden, attention_mask)
-    with _tower_attention_context(attention_mask=encoder_mask):
+    with attention_context(attention_mask=encoder_mask):
         layer_index: int
         for layer_index in range(start, stop):
             hidden = layers[layer_index](hidden, encoder_mask)  # (N,64,H)
     return hidden
-
-
-def _require_sdpa_attention_implementation(
-    model: nn.Module,
-    *,
-    component: FlashAttentionComponent,
-) -> None:
-    """Reject a real HF tower that could bypass the Flash-only SDPA context.
-
-    Synthetic test towers intentionally omit ``config``. Published Hugging Face
-    towers always expose it, and their attention layers dispatch through the
-    selected implementation stored on that config.
-
-    Args:
-        model (nn.Module): Source Hugging Face tower or a config-less test fake.
-        component (FlashAttentionComponent): Audited tower component identity.
-
-    Returns:
-        None.
-
-    Raises:
-        RuntimeError: A configured tower does not use Hugging Face SDPA.
-    """
-    if not flash_attention_is_enforced():
-        return
-    config: object | None = getattr(model, "config", None)
-    if config is None:
-        return
-    implementation: object = getattr(config, "_attn_implementation", None)
-    if implementation != "sdpa":
-        raise RuntimeError(
-            f"{component} must use Hugging Face SDPA before FlashAttention "
-            f"can be enforced; got {implementation!r}"
-        )
-
-
-def _tower_attention_context(
-    *,
-    attention_mask: torch.Tensor | None,
-) -> AbstractContextManager[None]:
-    """Require Flash for a tower exactly when its attention is unmasked.
-
-    Torch 2.12 rejects every non-null mask in Flash SDPA. The masked branch is
-    intentional: partial text chunks and ragged NaFlex batches contain padding
-    that must not participate in attention.
-
-    Args:
-        attention_mask (torch.Tensor | None): HF attention mask, if any.
-
-    Returns:
-        AbstractContextManager[None]: Flash-only CUDA context for an unmasked
-        tower, otherwise a no-op context for the currently deferred masked path.
-    """
-    if not flash_attention_is_enforced():
-        return nullcontext()
-    if attention_mask is not None:
-        return nullcontext()
-    return required_flash_attention_backend()
 
 
 def _validate_global_tile_geometry(
@@ -632,10 +569,6 @@ class Patch32VisionEncoder(nn.Module):
             ValueError: If the tower is too shallow or depth is unsupported.
         """
         super().__init__()
-        _require_sdpa_attention_implementation(
-            model,
-            component="patch32_vision_self_attention",
-        )
         if position_mode not in ("pretrained", "none", "global"):
             raise ValueError(
                 "position_mode must be 'pretrained', 'none', or 'global'; "
@@ -708,7 +641,7 @@ class Patch32VisionEncoder(nn.Module):
                 pixel_values,
                 interpolate_pos_encoding=False,
             )
-        with _tower_attention_context(
+        with attention_context(
             attention_mask=None,
         ):
             for layer in self.layers:
@@ -766,10 +699,6 @@ class NaFlexVisionEncoder(nn.Module):
             ValueError: If the tower is neither the base nor SO400M model.
         """
         super().__init__()
-        _require_sdpa_attention_implementation(
-            model,
-            component="naflex_vision_self_attention",
-        )
         if position_mode not in ("pretrained", "none", "global"):
             raise ValueError(
                 "position_mode must be 'pretrained', 'none', or 'global'; "
@@ -854,7 +783,7 @@ class NaFlexVisionEncoder(nn.Module):
         encoder_mask: torch.Tensor | None = self._mask_builder(
             hidden, patch_mask
         )  # (B, 1, L, L) or None
-        with _tower_attention_context(
+        with attention_context(
             attention_mask=encoder_mask,
         ):
             for layer in self.layers:
@@ -938,7 +867,7 @@ class NaFlexVisionTail(nn.Module):
         encoder_mask: torch.Tensor | None = self._mask_builder(
             hidden, patch_mask
         )  # (N,1,P,P) or None
-        with _tower_attention_context(attention_mask=encoder_mask):
+        with attention_context(attention_mask=encoder_mask):
             for layer in self.layers.values():
                 hidden = layer(hidden, encoder_mask)  # (N,P,H)
                 hidden = hidden.masked_fill(~patch_mask.unsqueeze(-1), 0.0)  # (N,P,H)
@@ -980,10 +909,6 @@ class Siglip2TextEncoder(nn.Module):
             TypeError: If the tower lacks the expected published submodules.
         """
         super().__init__()
-        _require_sdpa_attention_implementation(
-            model,
-            component="siglip2_text_self_attention",
-        )
         self.embeddings: nn.Module = _module_attribute(model, "embeddings")
         self.encoder: nn.Module = _module_attribute(model, "encoder")
         self.final_layer_norm: nn.Module = _module_attribute(model, "final_layer_norm")
@@ -1031,7 +956,7 @@ class Siglip2TextEncoder(nn.Module):
         """
         hidden: torch.Tensor = self.embeddings(input_ids=input_ids)  # (B*C,64,H_text)
         encoder_mask: torch.Tensor | None = self._mask_builder(hidden, attention_mask)
-        with _tower_attention_context(
+        with attention_context(
             attention_mask=encoder_mask,
         ):
             output: object = self.encoder(
