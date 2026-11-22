@@ -14,6 +14,7 @@ Use `spatial`, `temporal`, or `temporal-pft` to select the checkpoint.
 The converter verifies the source digest, writes Safetensors, checks every
 retained tensor, then compares separate spatial and temporal logits, final
 scores, and masks against the original scorer on deterministic input clips.
+The comparisons require identical shapes, dtypes, and tensor bytes.
 The output contains the weights, their provenance, and the equivalence report.
 
 Add `--publish` to upload the three files under `cleaned/` on the

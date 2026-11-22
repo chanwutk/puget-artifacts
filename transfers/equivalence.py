@@ -11,6 +11,19 @@ import torch
 from puget.weights import load_pruner
 
 
+def assert_bit_equal(actual: torch.Tensor, expected: torch.Tensor, *, label: str) -> None:
+    """Compare native tensor bytes, including the sign bit of zero."""
+    if actual.shape != expected.shape or actual.dtype != expected.dtype:
+        raise AssertionError(
+            f"{label} shape or dtype differs: {actual.shape}/{actual.dtype} "
+            f"vs {expected.shape}/{expected.dtype}"
+        )
+    actual_bytes = actual.reshape(-1).contiguous().view(torch.uint8)
+    expected_bytes = expected.reshape(-1).contiguous().view(torch.uint8)
+    if not torch.equal(actual_bytes, expected_bytes):
+        raise AssertionError(f"{label} has different tensor bytes")
+
+
 def check_scores(name, converted, expr, original_state, device="cpu"):
     sys.path[:0] = [str(expr), str(expr / "exprs/M4.9.1_model_designs")]
     from m491 import load_model
@@ -72,9 +85,9 @@ def check_scores(name, converted, expr, original_state, device="cpu"):
             if name == "spatial":
                 vision = NaFlexVisionInputs(batch.vision_inputs[0], batch.patch_mask[0],
                                            batch.spatial_shapes[0])
-                frames = legacy(vision, batch.text_inputs, batch.text_attention_mask).float()
+                frames = legacy(vision, batch.text_inputs, batch.text_attention_mask)
                 shape = (1, -1, 2, frames.shape[-1])
-                outputs.append((frames, None, frames.reshape(shape).mean(2),
+                outputs.append((frames, None, frames.float().reshape(shape).mean(2),
                                 batch.patch_mask.reshape(shape).all(2)))
             else:
                 frames = legacy.frame_logits(batch)
@@ -94,8 +107,8 @@ def check_scores(name, converted, expr, original_state, device="cpu"):
         for batch, (spatial, temporal, joint, mask) in zip(cases, outputs, strict=True):
             frames = current.frame_logits(batch)
             out = current(batch)
-            torch.testing.assert_close(out.patch_mask, mask)
-            torch.testing.assert_close(out.valid_cube_mask, mask.any(dim=-1))
+            assert_bit_equal(out.patch_mask, mask, label="patch mask")
+            assert_bit_equal(out.valid_cube_mask, mask.any(dim=-1), label="cube mask")
             values = [("spatial", frames.spatial_logits[0], spatial),
                       ("joint", out.joint_logits, joint)]
             if temporal is None:
@@ -103,10 +116,9 @@ def check_scores(name, converted, expr, original_state, device="cpu"):
             else:
                 values.append(("temporal", frames.temporal_logits, temporal))
             for head, actual, expected in values:
-                actual, expected = actual.float(), expected.float()
                 if not torch.isfinite(actual).all():
                     raise AssertionError(f"{head} produced non-finite scores")
-                torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-                errors[head] = max(errors[head], float((actual - expected).abs().max()))
+                assert_bit_equal(actual, expected, label=head)
+                errors[head] = max(errors[head], float((actual.float() - expected.float()).abs().max()))
     return {"cases": len(cases), "dtype": "bfloat16 autocast", "device": device,
-            "max_absolute_logit_error": errors}
+            "bitwise_equal": True, "max_absolute_logit_error": errors}

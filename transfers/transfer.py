@@ -16,7 +16,7 @@ from puget.weights import (
     checkpoint_directory, verified_file,
 )
 
-from .equivalence import check_scores
+from .equivalence import assert_bit_equal, check_scores
 
 BRANCH = "artifacts-v1"
 
@@ -78,7 +78,7 @@ def convert(name, source, output, expr, device, source_sha256=None):
     if set(recovered) != set(kept):
         raise AssertionError("Converted key coverage differs")
     for key, tensor in kept.items():
-        torch.testing.assert_close(recovered[key], tensor, rtol=0, atol=0)
+        assert_bit_equal(recovered[key], tensor, label=key)
     del recovered
     write_json(clean / "config.json", {
         "format": TRANSFER_FORMAT, "checkpoint": name, "sha256": digest(result),
