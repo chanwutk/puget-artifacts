@@ -101,13 +101,19 @@ for split in train validation; do
 done
 
 SPATIAL_WEIGHT=$(pos_weight "$WORK/spatial-train/batches.json" target_spatial)
-torchrun --nproc-per-node=8 -m puget.training.train --stage 1 \\
+GPUS_PER_NODE=8
+torchrun --nproc-per-node="$GPUS_PER_NODE" -m puget.training.train --stage 1 \\
   --batches "$WORK/spatial-train" --spatial-pos-weight "$SPATIAL_WEIGHT" \\
   --output "$WORK/spatial-run"
 python -m reproduce.validate --stage 1 --run "$WORK/spatial-run" \\
   --batches "$WORK/spatial-validation" --spatial-pos-weight "$SPATIAL_WEIGHT" \\
   --output "$WORK/spatial-validation.json"
 ```
+
+Set `GPUS_PER_NODE` to the number of GPUs you want to use on one machine.
+The spatial recipe uses an effective batch size of 256 views. To keep that
+batch size with four GPUs, pass `--config /path/to/training.json` to the
+training command and put `{"gradient_accumulation": 64}` in that file.
 
 Export a specific checkpoint by pointing at its directory. For the best
 checkpoint, pass the validation report. Spatial selection uses the highest
