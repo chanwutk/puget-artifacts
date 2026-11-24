@@ -7,10 +7,10 @@ indices, timestamps, and train/validation split.
 
 ## Preference labels
 
-For localized questions the generator tests the first correct nested
+For temporal questions the generator tests the first correct nested
 temporal mask using padding of 2, 8, 32, 128, 512, 2048, or 8192 seconds.
 Qwen sees the pairwise OR of the requested frame mask. Training retains the
-requested frame mask. Nonlocalized replay keeps all frames. The spatial
+requested frame mask. Replay questions keeps all frames. The spatial
 generator tests global fine-patch budgets `0.1, 0.2, 0.3, 0.4, 0.6, 0.8, 1.0`.
 It takes the smaller mask from the first adjacent correct pair and drops
 examples that lack a qualifying pair.
