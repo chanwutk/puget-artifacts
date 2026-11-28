@@ -1,19 +1,4 @@
-"""GPU preprocessing primitives for the M4.1 deployment backend.
-
-The clean :mod:`stove.pruner` model deliberately consumes already-prepared
-tensors.  Training keeps its Pillow-based preprocessing as the authoritative
-data contract, while deployment uses these tensor-native helpers to avoid a
-per-frame Pillow resize/crop/normalize loop.  Pillow images are materialized
-only once for the host-to-device transfer; resize, tiling, normalization, and
-NaFlex patch packing then remain on the selected torch device.
-
-The resize helper follows the repository's established GPU approximation to
-Pillow bilinear: antialiased PyTorch bilinear followed by a round-and-clamp back
-to the uint8 domain.  Quantizing after every resize is important for
-NaFlex-128, whose contract has two distinct resize boundaries.
-"""
-
-from __future__ import annotations
+"""Prepare half-resolution SigLIP2 NaFlex inputs on the GPU."""
 
 from collections.abc import Sequence
 
@@ -21,28 +6,10 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 from PIL import Image
-from stove.pruner import (
-    GlobalTileGeometry,
-    NaFlexVisionInputs,
-    Patch32VisionInputs,
-    PrunerInputRoute,
-    VisionInputs,
-)
 
-from eval.models.multires.patchify import apply_resize_ops_gpu
+from .patchify import apply_resize_ops_gpu
 
-# SigLIP2 NaFlex flattens one 16x16 RGB patch to 16 * 16 * 3 values.
-_NAFLEX_PATCH_PX: int = 16
-# Both fixed deployment routes receive a 256x256 image before model-specific
-# preparation; NaFlex-128 applies its second resize inside this module.
-_FIXED_INPUT_PX: int = 256
-
-__all__: list[str] = [
-    "resize_uint8_bilinear",
-    "stage_rgb_frames",
-    "tile_frames_uint8",
-    "vision_inputs_from_uint8",
-]
+_NAFLEX_PATCH_PX = 16
 
 
 def _validate_nchw_uint8(images: torch.Tensor) -> tuple[int, int, int]:
@@ -183,52 +150,6 @@ def resize_uint8_bilinear(
     return resized.to(dtype=torch.uint8).contiguous()
 
 
-def tile_frames_uint8(
-    frames: torch.Tensor,
-    *,
-    tile_px: int = _FIXED_INPUT_PX,
-) -> torch.Tensor:
-    """Split an exact tile canvas into frame-major, row-major tiles.
-
-    The operation is tensor-only and does not crop through Pillow.  Spatial
-    dimensions must already be exact multiples of ``tile_px``; stretching is a
-    separate, explicit call to :func:`resize_uint8_bilinear`.
-
-    Args:
-        frames (torch.Tensor): Device-resident uint8 RGB frames ``(F, 3, H, W)``.
-        tile_px (int): Positive square tile side. Defaults to 256.
-
-    Returns:
-        torch.Tensor: Contiguous uint8 tiles shaped
-        ``(F * H/tile_px * W/tile_px, 3, tile_px, tile_px)``. Ordering is frame,
-        tile row, then tile column.
-
-    Raises:
-        ValueError: The input is invalid, ``tile_px`` is non-positive, or a
-            spatial dimension is not divisible by the tile side.
-    """
-    frame_count: int
-    height: int
-    width: int
-    frame_count, height, width = _validate_nchw_uint8(frames)
-    if tile_px <= 0:
-        raise ValueError(f"tile_px must be positive; got {tile_px}")
-    if height % tile_px != 0 or width % tile_px != 0:
-        raise ValueError(
-            "tile canvas dimensions must be divisible by tile_px; "
-            f"got {height}x{width} with tile_px={tile_px}"
-        )
-    tile_rows: int = height // tile_px
-    tile_columns: int = width // tile_px
-    tiles: torch.Tensor = (  # (F*tile_rows*tile_columns, 3, tile_px, tile_px)
-        frames.reshape(frame_count, 3, tile_rows, tile_px, tile_columns, tile_px)
-        .permute(0, 2, 4, 1, 3, 5)
-        .reshape(frame_count * tile_rows * tile_columns, 3, tile_px, tile_px)
-        .contiguous()
-    )
-    return tiles
-
-
 def _normalize_siglip2_uint8(images: torch.Tensor) -> torch.Tensor:
     """Apply the exact M4.1 SigLIP2 normalization operation order.
 
@@ -285,82 +206,3 @@ def _pack_naflex_batch(images: torch.Tensor) -> torch.Tensor:
         .contiguous()
     )
     return packed
-
-
-def vision_inputs_from_uint8(
-    images: torch.Tensor,
-    route: PrunerInputRoute,
-    *,
-    global_tile_geometry: GlobalTileGeometry | None = None,
-) -> VisionInputs:
-    """Build one device-resident M4.1 vision-input batch.
-
-    Patch32 consumes 256x256 images directly.  NaFlex-128 also receives
-    256x256 deployment tiles, performs its separately quantized 128x128 resize,
-    and then packs an 8x8 Patch16 grid.  Native NaFlex accepts any uniform
-    16-divisible geometry and packs it without an automatic resize.
-
-    Args:
-        images (torch.Tensor): Device-resident uint8 RGB images ``(B, 3, H, W)``.
-        route (PrunerInputRoute): ``"patch32"``, ``"naflex_128"``, or
-            ``"naflex"``.
-        global_tile_geometry (GlobalTileGeometry | None): Optional transformed-
-            canvas grid and tile indices required by a global-position export.
-
-    Returns:
-        VisionInputs: Typed, FP32, device-resident model inputs with masks and
-        spatial shapes already constructed for NaFlex.
-
-    Raises:
-        ValueError: The route is unsupported or its image geometry is invalid.
-    """
-    batch_size: int
-    height: int
-    width: int
-    batch_size, height, width = _validate_nchw_uint8(images)
-    if route == "patch32":
-        if (height, width) != (_FIXED_INPUT_PX, _FIXED_INPUT_PX):
-            raise ValueError("Patch32 inputs must have shape (B,3,256,256)")
-        patch32_pixels: torch.Tensor = _normalize_siglip2_uint8(  # (B, 3, 256, 256)
-            images
-        )
-        return Patch32VisionInputs(
-            pixel_values=patch32_pixels,
-            global_tile_geometry=global_tile_geometry,
-        )
-
-    naflex_images: torch.Tensor  # (B, 3, Hn, Wn) uint8
-    if route == "naflex_128":
-        if (height, width) != (_FIXED_INPUT_PX, _FIXED_INPUT_PX):
-            raise ValueError("NaFlex-128 source tiles must have shape (B,3,256,256)")
-        naflex_images = resize_uint8_bilinear(images, (128, 128))
-    elif route == "naflex":
-        if height % _NAFLEX_PATCH_PX or width % _NAFLEX_PATCH_PX:
-            raise ValueError("native NaFlex dimensions must be multiples of 16")
-        naflex_images = images
-    else:
-        raise ValueError(f"unknown M4.1 vision route: {route!r}")
-
-    normalized: torch.Tensor = _normalize_siglip2_uint8(naflex_images)  # (B, 3, Hn, Wn)
-    grid_height: int = int(normalized.shape[2]) // _NAFLEX_PATCH_PX
-    grid_width: int = int(normalized.shape[3]) // _NAFLEX_PATCH_PX
-    packed: torch.Tensor = _pack_naflex_batch(normalized)  # (B, P, 768)
-    patch_count: int = grid_height * grid_width
-    patch_mask: torch.Tensor = torch.ones(  # (B, P)
-        (batch_size, patch_count),
-        dtype=torch.bool,
-        device=images.device,
-    )
-    spatial_shapes: torch.Tensor = torch.empty(  # (B, 2)
-        (batch_size, 2),
-        dtype=torch.long,
-        device=images.device,
-    )
-    spatial_shapes[:, 0] = grid_height
-    spatial_shapes[:, 1] = grid_width
-    return NaFlexVisionInputs(
-        pixel_values=packed,
-        pixel_attention_mask=patch_mask,
-        spatial_shapes=spatial_shapes,
-        global_tile_geometry=global_tile_geometry,
-    )

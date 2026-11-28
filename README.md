@@ -43,7 +43,7 @@ batch on CPU, then call `batch.to("cuda")` to check the patch mask before
 transfer. Temporal scoring requires unpadded frames and patches. The
 spatial-only scorer keeps prompt queries across bounded 512-frame vision
 chunks, across frames. The paper's sparse Qwen encoder and
-evaluation runner are separate from this package.
+evaluation runner are in `eval/`.
 
 The core model uses PyTorch attention. The loader and training CLI
 apply the paper's FlashAttention policy to unmasked calls. Set
@@ -55,6 +55,11 @@ runs the final two vision blocks before the BF16 boundary, and shares the
 final text states across both paths. CUDA training uses BF16, TF32, and
 fused AdamW. The stage 3 pruner wrapper is in
 `training/_preference.py`.
+
+## Reproduce the benchmark results
+
+See the [Figure 4 eval guide](reproduce/FIGURE4.md) for dataset downloads, the
+Puget sweep, and accuracy and TTFT aggregation.
 
 ## Reproduce the training pipeline
 

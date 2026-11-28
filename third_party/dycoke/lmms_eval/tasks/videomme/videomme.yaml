@@ -1,6 +1,6 @@
 dataset_path: lmms-lab/Video-MME
 dataset_kwargs:
-  token: True
+  revision: ead1408f75b618502df9a1d8e0950166bf0a2a0b
   cache_dir: videomme
   video: True
   # From_YouTube: True

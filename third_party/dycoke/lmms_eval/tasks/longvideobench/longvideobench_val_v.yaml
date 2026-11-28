@@ -1,6 +1,6 @@
 dataset_path: longvideobench/LongVideoBench
 dataset_kwargs:
-  token: True
+  revision: 60d1c89c1919a198b73be39c2babb213b29d6a5c
   cache_dir: longvideobench
   video: True
   force_download: False

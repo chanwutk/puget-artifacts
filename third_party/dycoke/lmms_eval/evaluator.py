@@ -162,14 +162,17 @@ def simple_evaluate(
     if model_args is None:
         model_args = ""
 
-    ModelClass = get_model(model)
-    lm = ModelClass.create_from_arg_string(
-        model_args,
-        {
-            "batch_size": batch_size,
-            "device": device,
-        },
-    )
+    if isinstance(model, str):
+        ModelClass = get_model(model)
+        lm = ModelClass.create_from_arg_string(
+            model_args,
+            {
+                "batch_size": batch_size,
+                "device": device,
+            },
+        )
+    else:
+        lm = model
 
     if task_manager is None:
         task_manager = TaskManager(verbosity, model_name=model)

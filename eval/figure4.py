@@ -21,6 +21,10 @@ TASKS = {
 KEEP_RATIOS = (0.05, *(i / 10 for i in range(1, 10)))
 
 
+def keep_ratios(benchmark):
+    return KEEP_RATIOS[:5] if benchmark == "hlvid" else KEEP_RATIOS
+
+
 def correct(benchmark, sample):
     if not sample["resps"][0][0].strip():
         return False
@@ -49,7 +53,7 @@ def ttft_seconds(timing):
 
 
 def summarize(benchmark, keep_ratio, run_dir, *, partial=False):
-    ratios = KEEP_RATIOS[:5] if benchmark == "hlvid" else KEEP_RATIOS
+    ratios = keep_ratios(benchmark)
     if keep_ratio not in ratios:
         raise ValueError(f"k={keep_ratio:g} is outside the Figure 4 sweep for {benchmark}")
     scores = {}

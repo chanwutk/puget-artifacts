@@ -52,7 +52,7 @@ from typing import Any, Callable, NamedTuple, Optional
 import numpy as np
 from loguru import logger as eval_logger
 from PIL import Image as _PILImage
-from stove.video_geometry import (
+from eval.models._video_geometry import (
     cap_source_hw,
     resolve as geometry_resolve,
     UNCAPPED_PIXELS,
@@ -62,31 +62,6 @@ from stove.video_geometry import (
 # v6 frame policy: ONE implementation shared with training
 # ---------------------------------------------------------------------------
 
-# ``frames_at_fps`` lives in the M2.4 experiment package because that is where
-# the RL training loop which defined the policy lives. v6's premise is that
-# training, validation and the benchmark decode the SAME frames, so eval
-# IMPORTS the formula instead of re-deriving it (PLAN_v6 3.3, and the same
-# reasoning as the single ``resolve_decode_geometry``). The module is torch-free
-# and login-node importable; reaching into an ``exprs/`` dir for a sidecar
-# mirrors ``eval/models/qwen35_prune/methods/qformer.py``, which bootstraps
-# ``exprs/M1.5_pruner_perf`` the same way.
-_M242_DIR: Path = (
-    Path(__file__).resolve().parents[2] / "exprs" / "M2.4_rl_budget_accuracy"
-)
-
-# Cache for the imported callable. The import is LAZY and happens only on the
-# opt-in ``fps`` path, deliberately: importing ``m242.config`` executes
-# ``m242/__init__.py``, which pulls torch and (via ``m242.reward``) imports back
-# into ``eval.models.multires`` -- a cycle that is fine at call time and a
-# liability at module-import time. Keeping it lazy also means a missing /
-# renamed experiment directory cannot break the ``fps=None`` default path that
-# every in-flight v5 benchmark job runs.
-_FRAMES_AT_FPS: Optional[Callable[..., int]] = None
-
-# Mirror of ``m242.config.DEFAULT_FRAME_FLOOR``. Duplicated as a literal (rather
-# than imported) so this module's signatures do not force the m242 import onto
-# the default path; ``tests/eval/models/test_frame_indices.py`` asserts the two
-# stay equal.
 DEFAULT_FRAME_FLOOR: int = 2
 
 # Frame counts must be a multiple of this. 2 is Qwen's temporal-cube pairing and
@@ -117,42 +92,6 @@ FRAME_DIR_ASSUMED_FPS: float = 24.0
 # decode-time resize (plus a BILINEAR fallback), so existing M18 and other
 # benchmark cells do not change.
 NATIVE_PIL_BICUBIC_RESIZE: str = "native_pil_bicubic"
-
-
-def resolve_decode_resize_mode(
-    decode_resize_mode: Optional[str], *, where: str
-) -> Optional[str]:
-    """Validate one wrapper's opt-in decode-resize implementation.
-
-    This is a named policy rather than a boolean because interpolation is part
-    of the experiment's pixel identity.  A result path containing
-    ``decode_resize_mode=native_pil_bicubic`` therefore says both where the
-    resize occurs and which kernel produced the canonical pixels.
-
-    Args:
-        decode_resize_mode (str | None): Explicit mode name, or ``None`` for
-            the historical decord/BILINEAR path.
-        where (str): Wrapper label included in diagnostics.
-
-    Returns:
-        str | None: The validated mode.
-
-    Raises:
-        ValueError: If a nonempty unsupported mode is requested.
-    """
-    if decode_resize_mode is None:
-        return None
-    mode: str = str(decode_resize_mode)
-    if mode != NATIVE_PIL_BICUBIC_RESIZE:
-        raise ValueError(
-            f"unsupported decode_resize_mode for {where}: {mode!r}; expected "
-            f"{NATIVE_PIL_BICUBIC_RESIZE!r} or omission for the historical path"
-        )
-    eval_logger.info(
-        f"[decode] ({where}) resize mode={mode}: decode native RGB, then "
-        "Pillow BICUBIC to the resolved target"
-    )
-    return mode
 
 
 def _resize_decoded_frames(
@@ -205,35 +144,66 @@ def _resize_decoded_frames(
     return frames
 
 
-def _frames_at_fps() -> Callable[..., int]:
-    """Import (once) and return ``m242.config.frames_at_fps``.
+def frames_at_fps(
+    duration_s: float, fps: float, cap: int, floor: int = DEFAULT_FRAME_FLOOR
+) -> int:
+    """Frames to decode for one video under the v5/v6 duration-derived policy.
 
-    Bootstraps the M2.4 experiment directory onto ``sys.path`` the first time an
-    fps policy is actually used, then caches the callable.
+    ``floor(duration * fps)``, clamped into ``[floor, cap]`` and floored to an
+    even count. Frames beyond the cap are not dropped -- the caller samples
+    ``cap`` frames uniformly across the whole video, so long videos lose temporal
+    density rather than their tail.
+
+    Evenness is required because Qwen pairs consecutive frames into temporal
+    cubes; an odd count would leave a half cube. ``floor`` (and hence ``cap``) is
+    therefore required to be even as well, so the clamp cannot reintroduce an odd
+    count.
+
+    The default floor of 2 is the v5 behavior: keep a single cube for very short
+    clips (the shortest training video is 8 s, but a sub-1 s clip would otherwise
+    round to 0). **v6 uses ``floor=64``** because at 1 fps a short clip is
+    starved -- an 8 s clip yields 8 frames / 4 cubes, and the budget policy has
+    almost nothing left to decide. Nothing is padded or duplicated: a clip below
+    the floor is genuinely sampled at a higher effective fps (``floor /
+    duration``, e.g. 8 fps for an 8 s clip at floor 64), which is a real
+    resampling of real pixels rather than repeated frames.
+
+    Args:
+        duration_s (float): Video duration in seconds.
+        fps (float): Target sampling rate.
+        cap (int): Maximum frames (``GeometryConfig.num_frames`` in fps mode).
+        floor (int): Minimum frames; even and within ``[2, cap]``. Defaults to
+            ``DEFAULT_FRAME_FLOOR`` (2), reproducing v5 exactly.
 
     Returns:
-        Callable[..., int]: ``frames_at_fps(duration_s, fps, cap, floor) -> int``.
+        int: Even frame count in ``[floor, cap]``.
 
     Raises:
-        ImportError: If the M2.4 experiment package cannot be imported, with a
-            pointer to where the shared implementation lives.
+        ValueError: If ``fps`` is not positive, ``cap`` is below 2, ``floor`` is
+            odd / below 2 / above ``cap``, or ``duration_s`` is negative or not
+            finite.
     """
-    global _FRAMES_AT_FPS
-    cached: Optional[Callable[..., int]] = _FRAMES_AT_FPS
-    if cached is not None:
-        return cached
-    if _M242_DIR.is_dir() and str(_M242_DIR) not in sys.path:
-        sys.path.insert(0, str(_M242_DIR))
-    try:
-        from m242.config import frames_at_fps
-    except ImportError as exc:  # pragma: no cover - environment breakage
-        raise ImportError(
-            "an fps frame policy needs m242.config.frames_at_fps (the ONE "
-            f"implementation shared with training); expected it under {_M242_DIR}"
-        ) from exc
-    resolved: Callable[..., int] = frames_at_fps
-    _FRAMES_AT_FPS = resolved
-    return resolved
+    if not math.isfinite(fps) or fps <= 0.0:
+        raise ValueError("fps must be finite and positive")
+    if cap < 2:
+        raise ValueError("cap must be at least 2 (one Qwen temporal cube)")
+    if floor % 2 != 0:
+        raise ValueError(
+            f"floor must be even (Qwen pairs frames into cubes); got {floor}"
+        )
+    if floor < 2:
+        raise ValueError(
+            f"floor must be at least 2 (one Qwen temporal cube); got {floor}"
+        )
+    if floor > cap:
+        raise ValueError(f"floor {floor} must not exceed cap {cap}")
+    if not math.isfinite(duration_s) or duration_s < 0.0:
+        raise ValueError("duration_s must be finite and non-negative")
+    requested: int = int(math.floor(duration_s * fps))
+    bounded: int = min(requested, cap)
+    even: int = bounded - (bounded % 2)
+    # Both operands are even and <= cap, so the result is too.
+    return max(floor, even)
 
 
 # Containers whose decode is broken under decord's auto-threading. MVBench's
@@ -463,7 +433,7 @@ def frame_indices(
                 "real pixels)"
             )
         duration_s: float = float(total_frames) / float(source_fps)
-        n = int(_frames_at_fps()(duration_s, float(fps), int(cap), effective_floor))
+        n = int(frames_at_fps(duration_s, float(fps), int(cap), effective_floor))
         # Second half of the duplicate guard: an fps ABOVE the source rate (or a
         # single-frame clip, where ``distinct`` is 0) would still over-request.
         n = min(n, max(1, distinct))
@@ -497,49 +467,6 @@ def frame_indices(
             # tests/eval/models/test_frame_indices.py.
 
     return np.linspace(0, total_frames - 1, n, dtype=int)  # (n,)
-
-
-def planned_frame_count(
-    total_frames: int,
-    source_fps: float,
-    *,
-    fps: float,
-    cap: int,
-    floor: int,
-    divisor: int = DEFAULT_FRAME_DIVISOR,
-) -> int:
-    """Return the duration-planned count before distinct-frame clipping.
-
-    This is the spatial-sizing companion to :func:`frame_indices`. Training
-    first sizes resolution from the configured duration count, then clips the
-    actual decoded indices to real source frames. Keeping those operations in
-    that order prevents a short clip from receiving a larger spatial grid than
-    the one used to produce its offline masks.
-
-    Args:
-        total_frames (int): Positive source frame count.
-        source_fps (float): Positive source frame rate.
-        fps (float): Positive target sampling rate.
-        cap (int): Maximum planned frames.
-        floor (int): Minimum planned frames.
-        divisor (int): Positive divisor applied by flooring the planned count.
-
-    Returns:
-        int: Planned count before clipping to distinct source frames.
-
-    Raises:
-        ValueError: If inputs or the snapped count are invalid.
-    """
-    if total_frames <= 0 or not math.isfinite(source_fps) or source_fps <= 0.0:
-        raise ValueError("source frame count and fps must be positive")
-    if divisor <= 0:
-        raise ValueError("frame divisor must be positive")
-    duration_seconds: float = float(total_frames) / float(source_fps)
-    count: int = int(_frames_at_fps()(duration_seconds, fps, cap, floor))
-    count -= count % divisor
-    if count <= 0:
-        raise ValueError("planned frame count is empty after divisor snapping")
-    return count
 
 
 def _load_frame_directory_at(
@@ -855,7 +782,6 @@ def resolve_frame_policy(
             "outside the policy's own bounds"
         )
     # Import now so a missing sidecar fails at load, not mid-sweep.
-    _frames_at_fps()
     eval_logger.info(
         f"[frames] ({where}) fps={rate:g} floor={floor} cap={cap} "
         f"divisor={divisor} -- duration-derived frame policy (shared with m242 "
@@ -981,89 +907,3 @@ def resolve_decode_geometry(
             f"{mode} quantum (aspect preserved; smaller clips untouched)"
         )
     return DecodeGeometry(resolution_hw, mode, geometry_fn, max_pixels)
-
-
-def probe_native_hw(video_path: str) -> tuple[int, int]:
-    """Return a source's native ``(H, W)`` cheaply, for per-video geometry.
-
-    Deliberately avoids a full decode: reads one frame via decord for a video
-    file, or opens the first image (without loading pixels) for a frame
-    directory. ``stove.video_utils.decode.probe_native_hw`` exists too but
-    full-decodes via torchvision, which is fine for tests and far too slow to
-    run once per benchmark sample.
-
-    Args:
-        video_path (str): Path to a video file, or a directory of JPEG frames
-            (MVBench's tvqa source ships the latter).
-
-    Returns:
-        tuple[int, int]: ``(native_height, native_width)``.
-
-    Raises:
-        ValueError: If a frame directory holds no readable image.
-    """
-    if os.path.isdir(video_path):
-        names: list[str] = sorted(
-            f
-            for f in os.listdir(video_path)
-            if f.lower().endswith((".jpg", ".jpeg", ".png"))
-        )
-        if not names:
-            raise ValueError(f"frame directory has no images: {video_path}")
-        with _PILImage.open(os.path.join(video_path, names[0])) as im:
-            return int(im.height), int(im.width)
-
-    vr = open_video_reader(video_path)
-    frame = vr[0].asnumpy()  # (H, W, C)
-    return int(frame.shape[0]), int(frame.shape[1])
-
-
-def decode_video_with_geometry(
-    video_path: str,
-    max_frames_num: int,
-    geometry: Callable[[int, int], tuple[int, int]],
-    *,
-    fps: Optional[float] = None,
-    frame_floor: int = DEFAULT_FRAME_FLOOR,
-    frame_divisor: int = DEFAULT_FRAME_DIVISOR,
-    decode_resize_mode: Optional[str] = None,
-) -> tuple[list[_PILImage.Image], Any]:
-    """Decode at a target computed PER VIDEO from its own native size.
-
-    The fixed-grid path (:func:`decode_video_at_resolution`) forces every video
-    onto one grid, which upscales low-resolution sources -- VideoMME's 640x360
-    clips get blown up 3.8x -- feeding the pruner interpolated pixels it never
-    saw in training. This variant asks ``geometry`` what the target should be
-    for THIS video, so a heterogeneous corpus (MVBench spans 224x224 to
-    1920x1080, including portrait) is handled without a common grid.
-
-    Args:
-        video_path (str): Video file or frame directory.
-        max_frames_num (int): Frame cap; the decoder trims to an even count.
-        geometry (Callable[[int, int], tuple[int, int]]): Maps native
-            ``(H, W)`` to target ``(H, W)``. Use
-            ``stove.video_geometry.resolve(mode)``.
-        fps (float | None): Target sampling rate; ``None`` (default) keeps the
-            historical cap-only policy. Keyword-only.
-        frame_floor (int): Minimum frames under an fps policy.
-        frame_divisor (int): Frame count is snapped down to a multiple of
-            this under an fps policy. Defaults to
-            :data:`DEFAULT_FRAME_DIVISOR` (2), the historical behaviour.
-        decode_resize_mode (str | None): Optional post-decode resize identity;
-            forwarded to :func:`decode_video_at_resolution`.
-
-    Returns:
-        tuple[list[_PILImage.Image], Any]: ``(frames, metadata)``, same
-            contract as :func:`decode_video_at_resolution`.
-    """
-    native_h, native_w = probe_native_hw(video_path)
-    target_hw: tuple[int, int] = geometry(native_h, native_w)
-    return decode_video_at_resolution(
-        video_path,
-        max_frames_num,
-        target_hw,
-        fps=fps,
-        frame_floor=frame_floor,
-        frame_divisor=frame_divisor,
-        decode_resize_mode=decode_resize_mode,
-    )

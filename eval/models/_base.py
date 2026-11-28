@@ -36,7 +36,6 @@ from accelerate import Accelerator, InitProcessGroupKwargs
 from lmms_eval.api.instance import Instance
 from lmms_eval.api.model import lmms
 from loguru import logger as eval_logger
-from stove.progress import report_safe as _safe_job_report
 from tqdm import tqdm
 
 warnings.filterwarnings("ignore")
@@ -45,141 +44,6 @@ warnings.filterwarnings("ignore")
 # ---------------------------------------------------------------------------
 # Time-to-first-token instrument
 # ---------------------------------------------------------------------------
-
-
-class FirstTokenCriterion:
-    """A ``StoppingCriteria`` that times the first token and never stops.
-
-    Registered on ``generate``, it fires ``on_first`` the first time HF's loop
-    consults the stopping criteria -- which both installed transformers do
-    immediately AFTER appending a token (4.52.4 ``generation/utils.py:3611`` ->
-    ``:3615``; 5.10.1 ``:2846`` -> ``:2850``). So the callback marks the instant
-    the first token exists.
-
-    Four details are load-bearing, and each fails in a way that is either
-    silent or misattributed:
-
-    * **The return value is a ``(batch_size,)`` bool tensor, sized from
-      ``input_ids`` AT CALL TIME.** ``StoppingCriteriaList`` ORs it into a
-      ``(batch,)`` mask, so a truthy or wrong-shaped return ends generation
-      after ONE token -- every answer truncated, and the job still exits 0.
-      Sizing from a captured batch is wrong under beam search, which calls with
-      ``batch*beams`` rows. (The base class's own docstring says
-      ``(batch_size, 1)`` in both versions; every in-tree implementation
-      returns ``(batch_size,)``. The docstring is wrong.)
-    * **The latch is the call count, not a sequence length.** With
-      ``inputs_embeds`` -- which all three wrappers use -- ``generate`` starts
-      from an ``input_ids`` of shape ``(B, 0)``, so the first call sees
-      ``(B, 1)`` rather than ``(B, prompt_len + 1)``.
-    * **No attribute named ``eos_token_id``.** HF checks
-      ``any(hasattr(c, "eos_token_id") ...)`` over the criteria to decide
-      whether to apply a pad mask; adding one would change generation.
-    * **No value-based ``__eq__``.** The merge helper uses
-      ``if custom not in final_list``, so an ``__eq__`` that compares by value
-      could make this collide with a default criterion and be dropped.
-
-    Deliberately NOT subclassing ``transformers.StoppingCriteria``: it is an
-    ABC-ish marker with no enforced interface, importing it at ``_base`` scope
-    would couple this module to a transformers version, and duck typing is what
-    ``StoppingCriteriaList`` actually requires.
-
-    Attributes:
-        n_calls (int): How many times the loop has consulted this criterion;
-            equals the number of tokens appended so far.
-    """
-
-    def __init__(self, on_first: "Any") -> None:
-        """Store the callback fired at the first token.
-
-        Args:
-            on_first (Any): Zero-argument callable, invoked exactly once.
-
-        Returns:
-            None.
-        """
-        self._on_first: "Any" = on_first
-        self.n_calls: int = 0
-
-    def __call__(
-        self, input_ids: "torch.Tensor", scores: "Any" = None, **kwargs: "Any"
-    ) -> "torch.Tensor":
-        """Mark the first token, then decline to stop.
-
-        Args:
-            input_ids (torch.Tensor): ``(batch, seq)`` ids generated so far.
-            scores (Any): Per-token scores; unused.
-            **kwargs (Any): Forwarded by ``StoppingCriteriaList``; unused.
-
-        Returns:
-            torch.Tensor: ``(batch,)`` all-False, so nothing stops here.
-        """
-        if self.n_calls == 0:
-            self._on_first()
-        self.n_calls += 1
-        return torch.zeros(
-            input_ids.shape[0], dtype=torch.bool, device=input_ids.device
-        )
-
-
-class _FirstTokenTimer:
-    """Owns the CUDA event pair behind :class:`FirstTokenCriterion`.
-
-    The events are kept OFF ``EvalModel._hook_events`` on purpose. That dict is
-    the forward-hook bucket: ``_flush_timing_hooks`` sums every pair in it into
-    a named bucket and then clears it, so a TTFT pair parked there would
-    accumulate like a per-forward timer and would depend on flush ordering.
-
-    Attributes:
-        criterion (FirstTokenCriterion): Pass this to ``generate``.
-    """
-
-    def __init__(self) -> None:
-        """Create the criterion and its start event.
-
-        Returns:
-            None.
-        """
-        self._start: "torch.cuda.Event" = torch.cuda.Event(enable_timing=True)
-        self._end: "Optional[torch.cuda.Event]" = None
-        self.criterion: "FirstTokenCriterion" = FirstTokenCriterion(self._mark)
-
-    def _mark(self) -> None:
-        """Record the end event, called once from the criterion.
-
-        Returns:
-            None.
-        """
-        end: "torch.cuda.Event" = torch.cuda.Event(enable_timing=True)
-        end.record()
-        self._end = end
-
-    def arm(self) -> None:
-        """Record the start event, immediately before ``generate``.
-
-        Returns:
-            None.
-        """
-        self._start.record()
-
-    def elapsed_ms(self) -> float:
-        """Milliseconds from ``arm`` to the first token.
-
-        Returns:
-            float: Elapsed GPU time.
-
-        Raises:
-            RuntimeError: If the criterion never fired -- which means the
-                criteria list was dropped or replaced, and a missing TTFT must
-                not be mistaken for a fast one.
-        """
-        if self._end is None:
-            raise RuntimeError(
-                "the first-token criterion never fired: generate did not "
-                "consult it, so no TTFT was measured (was stopping_criteria "
-                "dropped, or is this an assisted/beam decode path?)"
-            )
-        torch.cuda.synchronize()
-        return float(self._start.elapsed_time(self._end))
 
 
 # ---------------------------------------------------------------------------
@@ -276,31 +140,6 @@ def _frame_dir_to_mp4(dir_path: str, framerate: int = 3) -> str:
     ]
     subprocess.run(cmd, check=True, capture_output=True)
     return out
-
-
-def selective_to_device(
-    value,
-    device: torch.device,
-    text_keys: Iterable[str] = ("input_ids", "attention_mask", "token_type_ids"),
-) -> dict:
-    """Move text tensors to ``device``; leave pixel values on CPU.
-
-    NVILA's ``_run_vision_tower_batched`` moves pixel values onto GPU
-    in mini-batches inside the forward.  Moving everything up front
-    OOMs on high-frame configs (the single-shot SigLIP forward
-    materialises 200-300 GiB of activations).  This helper mirrors
-    that selectivity for any wrapper that needs it.
-    """
-    text_keys = set(text_keys)
-
-    def _to_dev(v):
-        if isinstance(v, torch.Tensor):
-            return v.to(device)
-        if isinstance(v, list):
-            return [(_to_dev(x) if isinstance(x, torch.Tensor) else x) for x in v]
-        return v
-
-    return {k: (_to_dev(v) if k in text_keys else v) for k, v in value.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -596,196 +435,6 @@ class EvalModel(lmms):
         h2 = module.register_forward_hook(post_hook)
         self._hook_handles.extend([h1, h2])
 
-    def install_prefill_answer_split_hooks(
-        self,
-        llm_module: torch.nn.Module,
-        prefill_key: str = "prefill_ms",
-        answer_key: str = "answer_ms",
-    ) -> None:
-        """Split LLM forward calls into iter-0 (prefill) vs iter-1..N (answer).
-
-        The first ``llm_module.forward`` call in a sample (the prefill,
-        which sees the full prompt) is bucketed under ``prefill_key``.
-        All subsequent calls (per-token decode steps) are summed into
-        ``answer_key``.
-
-        The split is by **call index**, not by tensor shape. Hooks and
-        ``_hook_events`` are cleared per sample by ``_flush_timing_hooks``,
-        so the counter naturally resets.
-        """
-        prefill_bucket = self._hook_events.setdefault(prefill_key, [])
-        answer_bucket = self._hook_events.setdefault(answer_key, [])
-        # Single-element counter in a list so the closure can mutate it.
-        call_count = [0]
-        current_bucket = [prefill_bucket]
-
-        def pre_hook(module, args, kwargs):
-            s = torch.cuda.Event(enable_timing=True)
-            s.record()
-            current_bucket[0] = prefill_bucket if call_count[0] == 0 else answer_bucket
-            current_bucket[0].append((s, None))
-
-        def post_hook(module, args, kwargs, output):
-            e = torch.cuda.Event(enable_timing=True)
-            e.record()
-            s, _ = current_bucket[0][-1]
-            current_bucket[0][-1] = (s, e)
-            call_count[0] += 1
-
-        h1 = llm_module.register_forward_pre_hook(pre_hook, with_kwargs=True)
-        h2 = llm_module.register_forward_hook(post_hook, with_kwargs=True)
-        self._hook_handles.extend([h1, h2])
-
-    def first_token_timer(self) -> "_FirstTokenTimer":
-        """Build a zero-compute time-to-first-token instrument.
-
-        The alternative is a second ``generate`` capped at one token, which is
-        exact but re-executes an entire prefill. Where the vision tower and any
-        scorer run INSIDE ``generate`` -- as they do on the Vista Qwen2.5-VL
-        arm -- that is ~2.6 s per document, and worse, every hook measuring
-        those bands is installed outside the probe and ACCUMULATES, so
-        ``encode_video_ms`` / ``scout_ms`` / ``prune_ms`` would all silently
-        read 2x.
-
-        This instead records a CUDA event before ``generate`` and a second one
-        the first time HF's loop calls the stopping criteria -- which is
-        immediately after the first token is appended. Cost: two events, ~1 us.
-
-        Verified in BOTH installed transformers (4.52.4 and 5.10.1): the token
-        is appended and THEN the criteria are called; ``StoppingCriteriaList``
-        ORs every criterion's result with no short-circuit; and
-        ``_merge_criteria_processor_list`` appends a novel class rather than
-        replacing the defaults, so ``max_new_tokens`` keeps working.
-
-        Returns:
-            _FirstTokenTimer: Pass ``.criterion`` to ``generate`` inside a
-            ``StoppingCriteriaList``, call ``.arm()`` immediately before, and
-            ``.elapsed_ms()`` after. One instance per document.
-        """
-        return _FirstTokenTimer()
-
-    def install_unified_generate_hooks(
-        self,
-        *,
-        vit_embeddings: torch.nn.Module | None,
-        vit_encoder: torch.nn.Module | None,
-        projector: torch.nn.Module | None,
-        llm: torch.nn.Module,
-    ) -> None:
-        """Install the canonical 5-hook bundle for video VLM generation.
-
-        Buckets populated:
-          - ``vit_preprocess_ms`` -- sum of ``vit_embeddings.forward``
-            (resize / unfold / patch-embed / gather). Skipped if
-            ``vit_embeddings is None``.
-          - ``vit_ms`` -- sum of ``vit_encoder.forward`` (the 27
-            transformer layers). Skipped if ``vit_encoder is None``.
-          - ``project_ms`` -- sum of ``projector.forward``
-            (mm_projector / visual.merger). Skipped if ``projector is
-            None``.
-          - ``prefill_ms`` -- iter-0 ``llm.forward``.
-          - ``answer_ms`` -- iter-1..N ``llm.forward``.
-
-        The wrapper's ``_timed_inference`` wraps ``model.generate`` with
-        ``self.timer("generate_total_ms")``; ``_finalize_timing`` then
-        derives ``generate_residual_ms = generate_total_ms - (vit_preprocess
-        + vit + project + prefill + answer)``. The residual captures
-        everything between the hooked stages: de-pad / scatter into
-        inputs_embeds / sampling loop / KV-cache append / Python
-        overhead.
-
-        Per-sample hook fire counts at production tile budgets:
-        ~2-14 each for vit_embeddings / vit_encoder, 1 for projector,
-        ~17 for llm. All hooks are CUDA event record + bucket append
-        (~1 us each); total overhead is well under 1 ms.
-        """
-        if vit_embeddings is not None:
-            self.install_timed_hooks(vit_embeddings, "vit_preprocess_ms")
-        if vit_encoder is not None:
-            self.install_timed_hooks(vit_encoder, "vit_ms")
-        if projector is not None:
-            self.install_timed_hooks(projector, "project_ms")
-        self.install_prefill_answer_split_hooks(llm)
-
-    # The 5 buckets paired with ``install_unified_generate_hooks`` that
-    # collectively account for ``generate_total_ms``. Used by
-    # :func:`derive_generate_residual_ms`.
-    _UNIFIED_GENERATE_BUCKETS: Tuple[str, ...] = (
-        "vit_preprocess_ms",
-        "vit_ms",
-        "project_ms",
-        "prefill_ms",
-        "answer_ms",
-    )
-
-    def derive_generate_residual_ms(self) -> None:
-        """Compute ``generate_residual_ms = generate_total_ms - sum(buckets)``.
-
-        Call from ``_finalize_timing`` after ``_flush_timing_hooks``.
-        Pair with ``self.timer("generate_total_ms")`` wrapping the
-        ``model.generate(...)`` call in ``_timed_inference``.
-
-        Leaves ``generate_total_ms`` in place (it's a reportable bucket).
-        Writes the residual even if negative -- a negative residual
-        means our hook scope overlaps wall-clock and is worth surfacing.
-        """
-        self._derive_residual(
-            "generate_residual_ms",
-            "generate_total_ms",
-            self._UNIFIED_GENERATE_BUCKETS,
-            keep_total=True,
-            allow_negative=True,
-        )
-
-    def wrap_timed_method(self, obj, method_name: str, key: str):
-        """Replace ``obj.method_name`` with a wall-clock-timed wrapper.
-
-        Used for things that aren't a ``nn.Module.forward``:
-          * AutoGaze's decoder ``.generate`` (GPU work, but called from
-            inside the processor pipeline, not as a forward hook).
-          * The HuggingFace processor's private methods that we want to
-            time individually inside ``orig`` (``_normalize_inputs``,
-            ``_preprocess_videos``, ``_get_gazing_info_from_videos``,
-            ``_preprocess_text``) -- some of these are CPU-only.
-
-        Uses ``time.perf_counter`` + ``cuda.synchronize`` (same semantics
-        as ``self.timer``) so CPU methods aren't measured as 0 ms by
-        a CUDA event pair.  Multiple calls accumulate into ``key``.
-        Returns a callable that restores the original;
-        ``_flush_timing_hooks`` calls all restores automatically.
-        """
-        original = getattr(obj, method_name)
-
-        def timed(*a, **kw):
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            try:
-                return original(*a, **kw)
-            finally:
-                if torch.cuda.is_available():
-                    torch.cuda.synchronize()
-                dt_ms = (time.perf_counter() - t0) * 1000
-                self._current_timing[key] = self._current_timing.get(key, 0.0) + dt_ms
-
-        setattr(obj, method_name, timed)
-
-        def restore():
-            setattr(obj, method_name, original)
-
-        # Re-using ``_hook_handles`` as a generic "things to clean up"
-        # list -- restore() is just a callable, has a ``.remove`` shim
-        # via a tiny wrapper so the cleanup loop is uniform.
-        class _Restore:
-            def __init__(self, fn):
-                self._fn = fn
-
-            def remove(self):
-                self._fn()
-
-        self._hook_handles.append(_Restore(restore))
-        return restore
-
     def _flush_timing_hooks(self) -> None:
         """Synchronize, sum event pairs into ``_current_timing``, drop hooks."""
         if torch.cuda.is_available():
@@ -850,17 +499,7 @@ class EvalModel(lmms):
             disable=(self.rank != 0),
             desc=f"{type(self).__name__} generate_until",
         )
-        # SLURM progress (CLAUDE.md "Job Progress Reporting"): report the
-        # fraction of this slice's docs completed, throttled to whole-percent
-        # changes. Rank-guard + atomic write live in stove.progress.report.
-        _safe_job_report(0.0, progress_total=(0, total))
-        last_pct: int = 0
-
-        for done, req in enumerate(requests):
-            pct: int = int(100 * done / total) if total else 100
-            if pct != last_pct:
-                _safe_job_report(100.0 * done / total, progress_total=(done, total))
-                last_pct = pct
+        for req in requests:
             request_args: tuple[Any, Any, Any, Any, Any, Any] = cast(
                 tuple[Any, Any, Any, Any, Any, Any], req.args
             )
@@ -962,7 +601,6 @@ class EvalModel(lmms):
             pbar.update(1)
 
         pbar.close()
-        _safe_job_report(100.0, progress_total=(total, total))
         return res
 
     def loglikelihood(self, requests: List[Instance]) -> List[Tuple[float, bool]]:

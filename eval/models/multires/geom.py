@@ -30,7 +30,7 @@ from typing import NamedTuple, Optional, Protocol
 
 import numpy as np
 import torch
-from stove.video_geometry import fit_spatial_grid_under_budget
+from eval.models._video_geometry import fit_spatial_grid_under_budget
 
 # The coarse-tier grid math lives with the SigLIP2 tiler it is derived from
 # (``tile_geom``), which imports nothing from here -- so this direction is
@@ -183,7 +183,6 @@ class ScaleBundle(NamedTuple):
     )
     alive_list: "list[np.ndarray]"  # per scale: (L, Rk, Ck) bool keep
     finest_list: "np.ndarray"  # (S, 2) int; per scale (fR, fC) coverage-center target
-    scores_list: "list[Optional[torch.Tensor]]"  # per scale: (Kg,) STE gate scores (fine) or None
 
 
 class ScaleSpec(NamedTuple):
@@ -207,43 +206,6 @@ class ScaleSpec(NamedTuple):
     all_kept: "bool"  # True -> dense fast path (no selection)
     scale_grid: "tuple[int, int]"  # (Rk, Ck) whole-frame merged grid
     finest: "tuple[int, int]"  # (fR, fC) coverage-center target
-    scores: "Optional[torch.Tensor]"  # (Kg,) per-kept-token STE gate score, or None
-    # M1.4.4: when True, the wrapper realizes this (keep-masked) scale by
-    # BLACKING OUT the non-selected patches' pixels (zeroed pre-ViT) + dense
-    # encode, keeping ALL native tokens with NO attention mask -- instead of
-    # pruning them. The leak-free "remove information, keep positions" probe.
-    # Trailing default so every existing ScaleSpec construction is unaffected
-    # (the geom packer / Cython twin never see this field -- wrapper-only).
-    blackout: "bool" = False
-    # M1.4.4 noise arm: sibling of ``blackout`` -- same realization (fill the
-    # non-selected patches' pixels pre-ViT, dense encode, keep ALL tokens with no
-    # attention mask) but with a fixed deterministic NOISE vector instead of zero.
-    # Mutually exclusive with ``blackout``. Trailing default + wrapper-only, same
-    # as ``blackout`` (the geom packer / Cython twin never read it).
-    noise: "bool" = False
-    # M1.4.4 dim arm: same keep-all realization, but MULTIPLY the non-selected
-    # patches' pixels by 0.1 (soft occlusion, retains 10% of the content) instead
-    # of overwriting them. Mutually exclusive with blackout/noise. Trailing default
-    # + wrapper-only.
-    dim: "bool" = False
-    # M1.4.4 blackout-2 arm (v0): same keep-all realization, but occlude at the
-    # PATCH-EMBEDDING level -- run patch_embed on the full grid, then ZERO the
-    # non-selected patches' OUTPUT embeddings (vs blackout, which zeros the input
-    # pixels and so leaves the conv bias `b` = patch_embed(0)). Mutually exclusive
-    # with blackout/noise/dim. Trailing default + wrapper-only.
-    blackout_embed: "bool" = False
-    # M1.4.4 dim-2 arm: sibling of blackout_embed -- same patch-embedding-level
-    # occlusion, but MULTIPLY the non-selected patches' patch_embed output by 0.1
-    # (soft occlusion) instead of zeroing it. Because patch_embed is affine, this
-    # scales the conv bias too (dim-2 differs from pixel dim by 0.9*b). Mutually
-    # exclusive with the other occlusion arms. Trailing default + wrapper-only.
-    dim_embed: "bool" = False
-    # M1.4.4 dim-3 arm: sibling of dim_embed -- same patch-embedding-level soft
-    # occlusion, but BLEND each dropped patch's embedding toward the TRUE-BLACK-patch
-    # embedding (0.1*row + 0.9*patch_embed(true_black)) instead of toward the zero
-    # vector. Mutually exclusive with the other occlusion arms. Trailing default +
-    # wrapper-only.
-    dim_embed_black: "bool" = False
 
 
 def coarse_scale_spec(
@@ -334,7 +296,6 @@ def coarse_scale_spec(
         all_kept=True,
         scale_grid=(coarse_gh, coarse_gw),
         finest=(gh, gw),
-        scores=None,
     )
 
 

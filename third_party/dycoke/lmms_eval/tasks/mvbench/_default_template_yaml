@@ -1,6 +1,6 @@
 dataset_path: OpenGVLab/MVBench
 dataset_kwargs:
-  token: True
+  revision: 230a2d4fac8900333c61754641c7a13e069ac9c6
   cache_dir: mvbench
   video: True
 generation_kwargs:

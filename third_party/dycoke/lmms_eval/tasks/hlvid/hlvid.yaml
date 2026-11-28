@@ -1,6 +1,6 @@
 dataset_path: bfshi/HLVid
 dataset_kwargs:
-  token: True
+  revision: 4956b601aec0bb9d455bb8f57552f78cbd3f0338
 task: hlvid
 test_split: test
 output_type: generate_until

@@ -9,3 +9,5 @@ runs/
 checkpoints/
 *.pt
 *.safetensors
+/eval/models/multires/c/geom.c
+/eval/models/multires/c/geom.*.so

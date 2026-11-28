@@ -26,6 +26,19 @@ dependencies = [
 [project.optional-dependencies]
 video = ["decord==0.6.0"]
 qwen = ["torchvision==0.27.0"]
+eval = [
+  "torchvision==0.27.0",
+  "decord==0.6.0",
+  "Cython==3.3.1",
+  "evaluate==0.4.6",
+  "hf-transfer==0.1.9",
+  "loguru==0.8.0",
+  "opencv-python-headless==5.0.0.93",
+  "pytablewriter==1.2.1",
+  "sacrebleu==2.6.0",
+  "sqlitedict==2.1.0",
+  "tenacity",
+]
 
 [tool.setuptools.packages.find]
 include = ["puget*", "reproduce*"]
