@@ -34,82 +34,46 @@ kernel configuration for comparable TTFT.
 
 ## Download the benchmarks
 
-Use a cache on a volume with space for the video archives and the extracted
-videos. Run these commands in Bash. Sign in with a Hugging Face account that
-has access to the gated datasets and the Puget weights. Model weights and
-question annotations load automatically on the first run.
+Install the artifact from the checkout before running these commands. Set
+`HF_HOME` to a volume with space for the archives and extracted videos, then
+sign in with a Hugging Face account that has access to the gated datasets and
+the Puget weights. Dataset downloads and extraction run on CPU.
 
 ```bash
-set -euo pipefail
 export HF_HOME=/path/to/puget-cache
 mkdir -p "$HF_HOME"
 hf auth login
+
+python datasets/mvbench/download.py
+python datasets/videomme/download.py
+python datasets/videomme/extract.py
+python datasets/longvideobench/download.py
+python datasets/longvideobench/extract.py
+python datasets/hlvid/download.py
 ```
 
-### MVBench
+The scripts fetch the pinned video archives. MVBench includes the later
+public NTU archive needed for fine-grained pose. VideoMME and LongVideoBench
+use video-only tasks. LongVideoBench extraction uses `cat` to stream the
+parts in order, so it requires no second copy of the assembled tar.
 
-Download the original video archives, plus the later NTU archive for the
-fine-grained pose questions.
+| Benchmark | Extracted videos under `HF_HOME` |
+| --- | --- |
+| MVBench | `mvbench/` with the original subdirectories |
+| VideoMME | `videomme/data/` |
+| LongVideoBench | `longvideobench/videos/` |
+| HLVid | `hlvid/videos/` |
 
-```bash
-hf download OpenGVLab/MVBench --repo-type dataset \
-  --revision 230a2d4fac8900333c61754641c7a13e069ac9c6 \
-  --include 'video/*.zip' --local-dir "$HF_HOME/mvbench-archives"
-hf download OpenGVLab/MVBench video/nturgbd.zip --repo-type dataset \
-  --revision f6b751d0a8af80ea42331abacde0a481813eb5f1 \
-  --local-dir "$HF_HOME/mvbench-archives"
+Keep the same `HF_HOME` when you run eval. You can skip the download and
+extraction steps for any benchmark whose videos you already have in the
+listed layout. For HLVid, you can also set `PUGET_HLVID_VIDEO_DIR` to an
+existing video directory. The runner loads the pinned question annotations
+on the first run.
 
-mkdir -p "$HF_HOME/mvbench"
-for archive in "$HF_HOME"/mvbench-archives/video/*.zip; do
-  unzip -o -q "$archive" -d "$HF_HOME/mvbench"
-done
-```
-
-### VideoMME
-
-The Figure 4 task uses the video-only prompt. Extract the 20 video archives
-so the MP4 files are under `${HF_HOME}/videomme/data/`.
-
-```bash
-hf download lmms-lab/Video-MME --repo-type dataset \
-  --revision ead1408f75b618502df9a1d8e0950166bf0a2a0b \
-  --include 'videos_chunked_*.zip' --local-dir "$HF_HOME/videomme-archives"
-mkdir -p "$HF_HOME/videomme"
-for archive in "$HF_HOME"/videomme-archives/videos_chunked_*.zip; do
-  unzip -o -q "$archive" -d "$HF_HOME/videomme"
-done
-```
-
-### LongVideoBench
-
-Concatenate the video archive parts in filename order and extract them under
-`${HF_HOME}/longvideobench/videos/`.
-
-```bash
-hf download longvideobench/LongVideoBench --repo-type dataset \
-  --revision 60d1c89c1919a198b73be39c2babb213b29d6a5c \
-  --include 'videos.tar.part.*' --local-dir "$HF_HOME/longvideobench-archives"
-mkdir -p "$HF_HOME/longvideobench"
-export LC_ALL=C
-cat "$HF_HOME"/longvideobench-archives/videos.tar.part.* |
-  tar -xf - -C "$HF_HOME/longvideobench"
-```
-
-### HLVid
-
-Extract the 16 video archives under `${HF_HOME}/hlvid/videos/`. If you
-already have the videos, set `PUGET_HLVID_VIDEO_DIR` to the directory
-containing them.
-
-```bash
-hf download bfshi/HLVid --repo-type dataset \
-  --revision 4956b601aec0bb9d455bb8f57552f78cbd3f0338 \
-  --include 'videos_part_*.tar' --local-dir "$HF_HOME/hlvid-archives"
-mkdir -p "$HF_HOME/hlvid"
-for archive in "$HF_HOME"/hlvid-archives/videos_part_*.tar; do
-  tar -xf "$archive" -C "$HF_HOME/hlvid"
-done
-```
+If a download or extraction is interrupted, rerun the same command.
+Hugging Face reuses the archives it has already downloaded. The extraction
+scripts mark an archive or set of tar parts complete after extraction
+succeeds.
 
 ## Run the sweep
 

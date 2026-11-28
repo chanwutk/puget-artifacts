@@ -58,8 +58,10 @@ fused AdamW. The stage 3 pruner wrapper is in
 
 ## Reproduce the benchmark results
 
-See the [Figure 4 eval guide](reproduce/FIGURE4.md) for dataset downloads, the
-Puget sweep, and accuracy and TTFT aggregation.
+Use the scripts under `datasets/` to download and extract MVBench, VideoMME,
+LongVideoBench, and HLVid into a shared `HF_HOME`. The
+[Figure 4 eval guide](reproduce/FIGURE4.md) has the download and extraction
+commands, cache layout, sweep settings, and accuracy and TTFT aggregation.
 
 ## Reproduce the training pipeline
 
