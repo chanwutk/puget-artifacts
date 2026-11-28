@@ -15,7 +15,9 @@ import sys
 
 from loguru import logger as eval_logger
 
-HLVID_DATA_DIR = "/datasets/chanwutk/stove/hlvid/videos"
+def _video_dir():
+    hf_home = os.path.expanduser(os.getenv("HF_HOME", "~/.cache/huggingface"))
+    return os.path.expanduser(os.getenv("PUGET_HLVID_VIDEO_DIR", os.path.join(hf_home, "hlvid", "videos")))
 
 
 def hlvid_doc_to_visual(doc):
@@ -27,7 +29,7 @@ def hlvid_doc_to_visual(doc):
         sys.exit(1)
 
     if not os.path.isabs(video_path):
-        video_path = os.path.join(HLVID_DATA_DIR, video_path)
+        video_path = os.path.join(_video_dir(), video_path)
 
     if not os.path.exists(video_path):
         eval_logger.error(f"Video not found: {video_path}")

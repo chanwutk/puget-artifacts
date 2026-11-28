@@ -12,6 +12,22 @@ top-`k` patch budget and a stride-2 thumbnail outside that budget.
 | LongVideoBench | `longvideobench_val_v` | 1,337 | 0.05, 0.1–0.9 in steps of 0.1 |
 | HLVid | `hlvid` | 268 | 0.05, 0.1–0.4 in steps of 0.1 |
 
+## Benchmark files
+
+The evaluator and its task definitions are included under
+[`third_party/dycoke`](../third_party/dycoke). Set `HF_HOME` to the Hugging
+Face cache directory. The evaluator looks for extracted videos at these paths
+relative to that directory:
+
+| Benchmark | Path |
+| --- | --- |
+| MVBench | `mvbench/`, preserving the benchmark's subdirectories |
+| VideoMME | `videomme/data/` |
+| LongVideoBench | `longvideobench/videos/` |
+| HLVid | `hlvid/videos/`, or set `PUGET_HLVID_VIDEO_DIR` to the extracted video directory |
+
+Use your Hugging Face credentials for task loading where required.
+
 ## Summarize a run
 
 Keep one output directory per benchmark and keep ratio. Include the
