@@ -1,0 +1,10 @@
+name: stove-m43-muse
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - httpx==0.28.1
+      - pyright==1.1.411
+      - pytest==9.1.1

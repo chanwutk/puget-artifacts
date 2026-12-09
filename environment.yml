@@ -1,0 +1,48 @@
+# Base conda environment for the stove project.
+#
+# Contains only packages shared across all experiments: Python runtime,
+# PyTorch + CUDA, video decoding, and HuggingFace ecosystem.
+# Does NOT include transformers — that's experiment-specific because
+# different model families require different versions.
+#
+# Usage:
+#   conda env create -f environment.yml          # create
+#   conda env update -f environment.yml --prune   # update
+#
+# Experiment-specific envs (exprs/*/environment*.yml) duplicate these base
+# deps and add their own.
+
+name: stove-base
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - ffmpeg
+  - pip
+  - pip:
+    # PyTorch + CUDA (pinned — ABI-sensitive)
+    - torch==2.12.0
+    - torchvision==0.27.0
+    - torchaudio==2.11.0
+    # HuggingFace ecosystem (pinned — tight API coupling)
+    - accelerate==1.13.0
+    - datasets==5.0.0
+    - huggingface_hub==1.17.0
+    - safetensors==0.7.0
+    - tokenizers==0.22.2
+    # Video + image processing
+    - decord>=0.6
+    - pillow>=12.0
+    - numpy>=2.4
+    # Utilities
+    - tqdm>=4.67
+    - loguru>=0.7
+    - packaging>=26.0
+    # Data analysis -- DuckDB is used for report/analysis code
+    # (query raw JSON/parquet via SQL); pandas is intentionally NOT a base dep.
+    - duckdb>=1.5
+    # Build tools -- compile the multi-res geometry Cython extension
+    # (eval/models/multires/c/geom.pyx; build via `setup.py build_ext
+    # --inplace`). Absent -> geom.py transparently uses its pure-Python path.
+    - cython>=3.0

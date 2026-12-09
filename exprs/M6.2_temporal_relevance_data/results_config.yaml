@@ -1,0 +1,16 @@
+experiment: M6.2_temporal_relevance_data
+
+# Every path below is relative to the data root named by this environment
+# variable (export_v3.py takes the same root as --data-root).
+artifact_root_env: M62_DATA_ROOT
+
+# Inputs every run was launched with; REPORT.md checks their hashes against
+# each run's run_v3.json before rebuilding the worker/key plan.
+inputs:
+  manifest: datasets/m62_muse_full_v1/input.jsonl
+  routes: stove-artifacts/M4.3_temporal_pruning/full_max_v1/routes.jsonl
+
+# v3 run output directories (worker SQLite shards under workers/).
+runs:
+  pilot: stove-artifacts/M6.2_temporal_relevance_data/pilot_v3_max
+  full: stove-artifacts/M6.2_temporal_relevance_data/full_v3_max

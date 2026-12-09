@@ -1,0 +1,47 @@
+# M0.4 DyCoke Reproduction — Qwen3.5 environment.
+#
+# For qwen3.5_* methods (Qwen3.5-4B, Qwen3.5-9B).
+# Uses transformers 5.x which has native Qwen3.5 support.
+#
+# Setup:
+#   conda env create -f exprs/M0.4_dycoke_repro/environment.qwen.yml
+
+name: stove-m04-qwen
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - ffmpeg
+  - pip
+  - pip:
+    # --- Base packages (same as root environment.yml) ---
+    - torch==2.12.0
+    - torchvision==0.27.0
+    - torchaudio==2.11.0
+    - accelerate==1.13.0
+    - datasets==5.0.0
+    - huggingface_hub==1.17.0
+    - safetensors==0.7.0
+    - tokenizers==0.22.2
+    - decord>=0.6
+    - pillow>=12.0
+    - numpy>=2.4
+    - tqdm>=4.67
+    - loguru>=0.7
+    - packaging>=26.0
+    # --- Experiment-specific ---
+    - transformers==5.10.1
+    - qwen-vl-utils==0.0.14
+    # --- lmms_eval harness dependencies ---
+    - sacrebleu>=2.0
+    - evaluate>=0.4
+    - sqlitedict>=2.0
+    - tenacity>=8.0
+    - scikit-learn>=1.0
+    - sentencepiece>=0.1
+    - opencv-python-headless>=4.10
+    - pytz
+    - hf_transfer
+    - av>=10.0
+    - pytablewriter>=1.0

@@ -1,0 +1,50 @@
+# Reproducible stove-m21 environment. The benchmark jobs (exprs/M4.9.6_benchmark,
+# exprs/M6.3.6_benchmark) run in it. This pins the validated stack.
+name: stove-m21
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - ffmpeg
+  - pip
+  - pip:
+      # CUDA 12.8 stack used by stove-m21 on H200.
+      - torch==2.8.0
+      - torchvision==0.23.0
+      - torchaudio==2.8.0
+      # Hugging Face and DP8 launch contract.
+      - accelerate==1.13.0
+      - datasets==5.0.0
+      - huggingface_hub==1.17.0
+      - filelock>=3.20
+      - safetensors==0.7.0
+      - tokenizers==0.22.2
+      - transformers==5.10.1
+      - qwen-vl-utils==0.0.14
+      # Qwen3.5 fast kernels. The explicit ABI-true wheel is required; the PyPI
+      # resolver otherwise selects the ABI-false flash-attn build.
+      - https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3.post1/flash_attn-2.8.3.post1+cu12torch2.8cxx11abiTRUE-cp311-cp311-linux_x86_64.whl
+      - flash-linear-attention==0.5.1
+      - https://github.com/Dao-AILab/causal-conv1d/releases/download/v1.6.2.post1/causal_conv1d-1.6.2.post1+cu12torch2.8cxx11abiTRUE-cp311-cp311-linux_x86_64.whl
+      - tilelang==0.1.12
+      # Video, image, logging, and shared scorer dependencies.
+      - decord==0.6.0
+      - pillow==12.2.0
+      - numpy==2.4.6
+      - tqdm>=4.67
+      - loguru>=0.7
+      - packaging>=26.0
+      - wandb==0.28.0
+      - pycocotools>=2.0
+      - lvis>=0.5
+      - opencv-python-headless>=4.10
+      - av>=10.0
+      - sentencepiece>=0.1
+      - cython>=3.0
+      # Required by eval/models/_base.py:_frame_dir_to_mp4, which converts a
+      # directory of JPEG frames into a video. Only some benchmarks need it --
+      # MVBench's `tvqa` source ships frame directories rather than mp4s -- so
+      # its absence is invisible until such a benchmark runs, then kills EVERY
+      # slice that contains one of those docs.
+      - imageio-ffmpeg>=0.6

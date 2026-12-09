@@ -1,0 +1,20 @@
+__pycache__/
+*.pyc
+*.gen.slurm
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+.tmp
+.vscode/
+
+# Local experiment state
+wandb/
+**/exprs/**/wandb/
+**/exprs/**/_scratch/
+
+# The multi-resolution geometry Cython extension is built locally
+# (python setup.py build_ext --inplace in eval/models/multires/c/).
+eval/models/multires/c/*.so
+eval/models/multires/c/*.c
+eval/models/multires/c/build/
+eval/models/multires/c/.build.lock
